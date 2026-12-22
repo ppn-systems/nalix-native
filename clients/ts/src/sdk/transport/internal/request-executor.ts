@@ -1,6 +1,7 @@
 import { Packet, PacketHeader } from '../../../abstractions/networking/packets/index.js';
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { RequestBudget, RequestOptions } from '../../options/request-options.js';
+import { abortable, throwIfAborted } from './abort.js';
 import { PendingRequestManager } from './pending-request-table.js';
 
 /** What the executor needs from the session that sends the frames. */
@@ -26,8 +27,10 @@ export class RequestExecutor {
   public async execute(packet: Packet, options: RequestOptions): Promise<Packet> {
     const budget = new RequestBudget(options, this._transport.defaultTimeoutMs);
 
+    const { signal } = options;
+    throwIfAborted(signal);
     if (!this._transport.isConnected) {
-      await this._transport.waitUntilReady(budget.attemptTimeoutMs() ?? 0);
+      await abortable(this._transport.waitUntilReady(budget.attemptTimeoutMs() ?? 0), signal);
     }
 
     // One sequence ID for all attempts, so a late reply to an earlier attempt still completes the request.
@@ -56,7 +59,7 @@ export class RequestExecutor {
       if (delay === null) {
         throw failure; // the wait would overrun the deadline: report what the last attempt said
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      await abortable(new Promise<void>((resolve) => setTimeout(resolve, delay)), signal);
     }
   }
 
@@ -64,7 +67,7 @@ export class RequestExecutor {
   private attempt(request: Packet, timeoutMs: number, options: RequestOptions): Promise<Packet> {
     const { sequenceId, opcode } = request.header;
     const bytes = this._transport.encodeFrame(request, options.encrypt);
-    const reply = this._pending.register(sequenceId, opcode, timeoutMs, options.predicate);
+    const reply = this._pending.register(sequenceId, opcode, timeoutMs, options.predicate, options.signal);
 
     try {
       this._transport.writeFrame(bytes);

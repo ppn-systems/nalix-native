@@ -32,6 +32,8 @@ export interface RequestOptions {
   retryOnRejection?: boolean;
   /** Cap on the wait a rejection asks for. Default 30000. */
   maxRetryAfterMs?: number;
+  /** Gives up with CANCELLED. The server may still process the request. */
+  signal?: AbortSignal;
   /** Runs synchronously right after the frame was handed to the transport, before any later frame is encoded. */
   onSent?: () => void;
 }

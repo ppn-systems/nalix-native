@@ -4,10 +4,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CipherSuiteType, ConnectivityState, WebSocketSession } from '../src/index.js';
+import { CipherSuiteType, ConnectivityState, Packet, WebSocketSession } from '../src/index.js';
+import { CountPacket, EchoPacket } from './packets/packets.js';
 
 const url = process.env.NALIX_INTEROP_WS;
 const ECHO = 0x7201;
+const COUNT = 0x7202;
 
 function echoPayload(data: Uint8Array): Uint8Array {
   const payload = new Uint8Array(4 + data.length);
@@ -21,6 +23,18 @@ async function echo(session: WebSocketSession, data: Uint8Array): Promise<void> 
   assert.deepEqual((await session.request(ECHO, payload)).payload, payload);
 }
 
+/** The host answers with `n` packets: int32 number, bool last. */
+async function count(session: WebSocketSession, n: number): Promise<void> {
+  const payload = new Uint8Array(5);
+  new DataView(payload.buffer).setInt32(0, n, true);
+  const request = Packet.create(COUNT, payload);
+  const numbers: number[] = [];
+  for await (const packet of session.stream(request, COUNT, { isEnd: (p) => p.payload[4] === 1, inactivityTimeoutMs: 5000 })) {
+    numbers.push(new DataView(packet.payload.buffer, packet.payload.byteOffset).getInt32(0, true));
+  }
+  assert.deepEqual(numbers, Array.from({ length: n }, (_, i) => i));
+}
+
 test('interop: handshake, echo, rekey, cipher update and resume against a Nalix host', { skip: !url }, async () => {
   let trusted: Uint8Array | undefined;
   const first = new WebSocketSession({ url: url!, maxMessageSize: 1024 * 1024, onServerKeyTrusted: (key) => (trusted = key) });
@@ -32,6 +46,17 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await echo(first, new Uint8Array(20_000).fill(7)); // compressed
   await echo(first, crypto.getRandomValues(new Uint8Array(20_000))); // incompressible
   await echo(first, new Uint8Array(500_000).fill(7)); // above the LZ4 block limit: sent uncompressed
+  await count(first, 1);
+  await count(first, 200);
+
+  // The same with the classes NXProto generates from tests/InteropHost.
+  const message = new EchoPacket();
+  message.data = new Uint8Array(5000).fill(7);
+  assert.deepEqual((await first.request(message, EchoPacket)).data, message.data);
+  const query = new CountPacket();
+  query.value = 50;
+  const items = await first.collectStream(query, CountPacket);
+  assert.deepEqual(items.map((i) => i.value), Array.from({ length: 50 }, (_, i) => i));
   assert.ok((await first.ping()) >= 0);
   assert.ok(Math.abs((await first.syncTime()).offsetMs) < 5000);
 

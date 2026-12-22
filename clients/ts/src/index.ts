@@ -26,6 +26,8 @@ export * from './codec/transforms/frame-pipeline.js';
 
 export * from './sdk/options/channel-config.js';
 export * from './sdk/options/request-options.js';
+export * from './sdk/options/request-outcome.js';
+export * from './sdk/options/stream-options.js';
 export * from './sdk/transport/connectivity-state.js';
 export * from './sdk/transport/i-transport-session.js';
 export * from './sdk/transport/session-state.js';
@@ -33,6 +35,8 @@ export * from './sdk/transport/transport-session.js';
 export * from './sdk/transport/websocket-session.js';
 export * from './sdk/transport/extensions/handshake-extensions.js';
 export * from './sdk/transport/extensions/resume-extensions.js';
+export type { PacketChannel } from './sdk/transport/extensions/channel-extensions.js';
+export type { StreamItems } from './sdk/transport/extensions/stream-extensions.js';
 export * from './sdk/transport/internal/pending-request-table.js';
 export * from './sdk/transport/internal/reconnect-supervisor.js';
 export * from './sdk/transport/internal/session-event-dispatcher.js';

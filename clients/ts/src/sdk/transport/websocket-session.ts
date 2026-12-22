@@ -125,13 +125,18 @@ export class WebSocketSession extends TransportSession {
    * as the DISCONNECT of disconnectGracefully(), reach the host. The state is SHUTDOWN as soon as this is called.
    */
   public async disconnect(): Promise<void> {
+    const wasOpen = this._state === ConnectivityState.READY;
     this._shutdown = true;
     this._disconnectEpoch++;
     this._reconnectSupervisor.cancel();
 
     const closing = this.detachConnection()?.close(1000, 'Client disconnected', CLOSE_HANDSHAKE_TIMEOUT_MS);
-    this._pendingRequests.drain(new NalixStatus(StatusCode.CANCELLED, 'Session disconnected intentionally'));
+    const status = new NalixStatus(StatusCode.CANCELLED, 'Session disconnected intentionally');
+    this.failInFlight(status);
     this.setState(ConnectivityState.SHUTDOWN);
+    if (wasOpen) {
+      this._subscriptions.dispatchDisconnected(status);
+    }
 
     const info = await closing;
     if (info) {
@@ -223,9 +228,13 @@ export class WebSocketSession extends TransportSession {
 
   /** The connection is gone and nobody asked for it: fail what was in flight and let auto-reconnect take over. */
   private loseConnection(status: NalixStatus): void {
+    const wasOpen = this._state === ConnectivityState.READY;
     this.detachConnection()?.abandon();
-    this._pendingRequests.drain(status);
+    this.failInFlight(status);
     this.setState(ConnectivityState.TRANSIENT_FAILURE);
+    if (wasOpen) {
+      this._subscriptions.dispatchDisconnected(status);
+    }
     this.scheduleReconnect();
   }
 

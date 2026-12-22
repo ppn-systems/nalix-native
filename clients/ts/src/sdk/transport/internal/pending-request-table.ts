@@ -1,6 +1,7 @@
 import { Packet } from '../../../abstractions/networking/packets/index.js';
 import { ProtocolOpCode } from '../../../abstractions/networking/protocols/index.js';
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
+import { onAbort } from './abort.js';
 
 export interface PendingWaiter {
   readonly sequenceId: number;
@@ -33,10 +34,13 @@ export class PendingRequestManager {
     sequenceId: number,
     opcode: number,
     timeoutMs: number,
-    predicate?: (packet: Packet) => boolean
+    predicate?: (packet: Packet) => boolean,
+    signal?: AbortSignal
   ): Promise<Packet> {
     return new Promise<Packet>((resolve, reject) => {
+      let stopListening: () => void = () => {};
       const timer = setTimeout(() => {
+        stopListening();
         this._waiters.delete(waiter);
         reject(
           new NalixStatus(
@@ -62,11 +66,13 @@ export class PendingRequestManager {
         },
         resolve: (pkt: Packet) => {
           clearTimeout(timer);
+          stopListening();
           this._waiters.delete(waiter);
           resolve(pkt);
         },
         reject: (err: NalixStatus) => {
           clearTimeout(timer);
+          stopListening();
           this._waiters.delete(waiter);
           reject(err);
         },
@@ -74,6 +80,7 @@ export class PendingRequestManager {
       };
 
       this._waiters.add(waiter);
+      stopListening = onAbort(signal, waiter.reject);
     });
   }
 

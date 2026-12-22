@@ -1,4 +1,17 @@
-import { Packet, PacketCreateOptions, PayloadLike } from '../../abstractions/networking/packets/index.js';
+import {
+  Packet,
+  PacketCreateOptions,
+  PacketMessage,
+  PacketOf,
+  PacketSource,
+  PacketType,
+  PayloadLike,
+  isPacketMessage,
+  isPacketType,
+  readPacket,
+  readerOf,
+  toPacket,
+} from '../../abstractions/networking/packets/index.js';
 import { ControlType, ProtocolReason } from '../../abstractions/networking/protocols/index.js';
 import { CipherSuiteType } from '../../abstractions/security/cipher-suite-type.js';
 import { NalixStatus, StatusCode } from '../../abstractions/nalix-status.js';
@@ -6,10 +19,14 @@ import { createControlPacket } from '../../codec/protocol-frames/control.js';
 import { FramePipeline } from '../../codec/transforms/frame-pipeline.js';
 import { ChannelConfig } from '../options/channel-config.js';
 import { RequestOptions } from '../options/request-options.js';
+import { RequestOutcome, toOutcome } from '../options/request-outcome.js';
+import { ChannelOptions, CollectOptions, CompositeOptions, StreamOptions, WaitOptions } from '../options/stream-options.js';
 import { ConnectivityState } from './connectivity-state.js';
+import { PacketChannel, RouteHost, openChannel, waitFor } from './extensions/channel-extensions.js';
 import { performHandshake } from './extensions/handshake-extensions.js';
 import { rekey, updateCipher } from './extensions/key-rotation-extensions.js';
 import { connectWithResume, resumeSession } from './extensions/resume-extensions.js';
+import { StreamHost, StreamItems, collectStream, requestWithStreams, stream } from './extensions/stream-extensions.js';
 import { ping, syncTime } from './extensions/time-sync-extensions.js';
 import {
   ConnectWithResumeOptions,
@@ -21,9 +38,11 @@ import {
   TimeSyncResult,
 } from './i-transport-session.js';
 import { InboundFrameHandler } from './internal/inbound-frame-handler.js';
+import { PacketRoutes } from './internal/packet-routes.js';
 import { PendingRequestManager } from './internal/pending-request-table.js';
 import { RequestExecutor } from './internal/request-executor.js';
 import {
+  DisconnectedCallback,
   ErrorCallback,
   PacketCallback,
   ReadyCallback,
@@ -44,6 +63,8 @@ export abstract class TransportSession implements ITransportSession {
   protected readonly _sessionState: SessionState;
   protected readonly _subscriptions: SubscriptionManager = new SubscriptionManager();
   protected readonly _pendingRequests: PendingRequestManager = new PendingRequestManager();
+  private readonly _routes: PacketRoutes = new PacketRoutes();
+  private readonly _streamHost: StreamHost & RouteHost;
   private readonly _inbound: InboundFrameHandler;
   private readonly _requests: RequestExecutor;
   private _sequenceCounter: number = 0;
@@ -56,6 +77,7 @@ export abstract class TransportSession implements ITransportSession {
       config.maxMessageSize,
       this._sessionState,
       this._pendingRequests,
+      this._routes,
       this._subscriptions
     );
 
@@ -73,6 +95,21 @@ export abstract class TransportSession implements ITransportSession {
       },
       this._pendingRequests
     );
+    this._streamHost = {
+      get isConnected() {
+        return session.isConnected;
+      },
+      routes: this._routes,
+      requestTimeoutMs: config.requestTimeoutMs,
+      reportError: (error) => this._subscriptions.dispatchError(error),
+      waitUntilReady: async (timeoutMs) => {
+        if (!this.isConnected) {
+          await this.waitUntilReady(timeoutMs);
+        }
+      },
+      nextSequenceId: () => this.nextSequenceId(),
+      send: (packet, encrypt) => void this.send(packet, { encrypt }),
+    };
   }
 
   // ---- Transport contract ------------------------------------------------------------------------------------------
@@ -153,6 +190,12 @@ export abstract class TransportSession implements ITransportSession {
     }
   }
 
+  /** Fails every request, stream, channel and waitFor() of a connection that ended. */
+  protected failInFlight(status: NalixStatus): void {
+    this._pendingRequests.drain(status);
+    this._routes.failAll(status);
+  }
+
   /** Generates a 16-bit sequence ID (1..65535, wrapping around). */
   public nextSequenceId(): number {
     this._sequenceCounter = (this._sequenceCounter + 1) & 0xffff || 1;
@@ -217,16 +260,60 @@ export abstract class TransportSession implements ITransportSession {
     return this._subscriptions.subscribeReady(callback);
   }
 
-  public on(opcode: number, callback: PacketCallback): Subscription {
-    return this._subscriptions.subscribeOpcode(opcode, callback);
+  /** Runs `callback` once for every connection that ended, with the reason: CANCELLED when it was asked for. */
+  public onDisconnected(callback: DisconnectedCallback): Subscription {
+    return this._subscriptions.subscribeDisconnected(callback);
   }
 
-  public once(opcode: number, callback: PacketCallback): Subscription {
-    const sub = this.on(opcode, (packet) => {
+  /**
+   * Subscribes to packets that answer no request, by opcode or by packet class. A packet its class cannot decode
+   * goes to `onError`.
+   */
+  public on(opcode: number, callback: PacketCallback): Subscription;
+  public on<T>(type: PacketType<T>, callback: (message: T) => void): Subscription;
+  public on<T>(source: number | PacketType<T>, callback: PacketCallback | ((message: T) => void)): Subscription {
+    if (typeof source === 'number') {
+      return this._subscriptions.subscribeOpcode(source, callback as PacketCallback);
+    }
+    const type = readerOf(source);
+    return this._subscriptions.subscribeOpcode(type.OPCODE, (packet) => {
+      let message: T;
+      try {
+        message = readPacket(type, packet);
+      } catch (err) {
+        this._subscriptions.dispatchError(err as NalixStatus);
+        return;
+      }
+      (callback as (message: T) => void)(message);
+    });
+  }
+
+  /** As on(), for the next packet only. */
+  public once(opcode: number, callback: PacketCallback): Subscription;
+  public once<T>(type: PacketType<T>, callback: (message: T) => void): Subscription;
+  public once<T>(source: number | PacketType<T>, callback: PacketCallback | ((message: T) => void)): Subscription {
+    const sub = this.on(source as PacketType<unknown>, (message) => {
       sub.unsubscribe();
-      callback(packet);
+      (callback as (message: unknown) => void)(message);
     });
     return sub;
+  }
+
+  /** Queues pushed packets for `for await`. See PacketChannel. */
+  public channel<S extends PacketSource>(source: S, options?: ChannelOptions): PacketChannel<PacketOf<S>> {
+    return openChannel(this._streamHost, source, options);
+  }
+
+  /**
+   * Waits for a pushed packet. One that arrives before the call is missed; use a channel() opened beforehand if that
+   * can happen.
+   */
+  public waitFor<S extends PacketSource>(
+    source: S,
+    matches: (item: PacketOf<S>) => boolean = () => true,
+    options?: WaitOptions
+  ): Promise<PacketOf<S>> {
+    return waitFor(this._streamHost, source, matches, options);
   }
 
   /** Subscribes to an OpCode and automatically parses incoming payload as JSON. */
@@ -240,12 +327,19 @@ export abstract class TransportSession implements ITransportSession {
    * Sends a packet and returns its sequence ID. An unset sequence ID is assigned; compression and encryption are
    * applied as configured. `packet` objects are not modified and can be sent again.
    */
-  public send(packetOrOpcode: Packet | number, payload?: PayloadLike, options?: PacketCreateOptions): number {
+  public send(message: Packet | PacketMessage, options?: { encrypt?: boolean }): number;
+  public send(packetOrOpcode: Packet | number, payload?: PayloadLike, options?: PacketCreateOptions): number;
+  public send(
+    target: Packet | PacketMessage | number,
+    payloadOrOptions?: PayloadLike,
+    maybeOptions?: PacketCreateOptions
+  ): number {
     if (!this.isConnected) {
       throw new NalixStatus(StatusCode.UNAVAILABLE, 'Session is not connected');
     }
-    const packet =
-      packetOrOpcode instanceof Packet ? packetOrOpcode : Packet.create(packetOrOpcode, payload, options);
+    const isOpcode = typeof target === 'number';
+    const packet = isOpcode ? Packet.create(target, payloadOrOptions, maybeOptions) : toPacket(target);
+    const options = isOpcode ? maybeOptions : (maybeOptions ?? (payloadOrOptions as PacketCreateOptions | undefined));
     const bytes = this.encodeFrame(packet, options?.encrypt);
     this.sendRawFrame(bytes);
     return bytes[4] | (bytes[5] << 8); // SequenceId as written to the frame header
@@ -254,17 +348,93 @@ export abstract class TransportSession implements ITransportSession {
   /**
    * Sends a packet and awaits the correlated reply, optionally retrying (see RequestOptions).
    * While auto-reconnect is recovering the connection, the request waits for it within its timeout.
+   *
+   * With packet classes, the reply is the first packet of that class with the request's sequence ID:
+   *
+   * @example
+   * const reply = await session.request(login, LoginReply);
    */
-  public async request(
+  public request<T>(message: Packet | PacketMessage, reply: PacketType<T>, options?: RequestOptions): Promise<T>;
+  public request(
     packetOrOpcode: Packet | number,
     payloadOrOptions?: PayloadLike | RequestOptions,
     maybeOptions?: RequestOptions
-  ): Promise<Packet> {
-    if (packetOrOpcode instanceof Packet) {
-      return this._requests.execute(packetOrOpcode, (payloadOrOptions as RequestOptions) ?? {});
+  ): Promise<Packet>;
+  public async request(
+    target: Packet | PacketMessage | number,
+    second?: PayloadLike | RequestOptions | PacketType<unknown>,
+    options: RequestOptions = {}
+  ): Promise<unknown> {
+    if (typeof target === 'number') {
+      return this._requests.execute(Packet.create(target, second as PayloadLike, options), options);
     }
-    const options = maybeOptions ?? {};
-    return this._requests.execute(Packet.create(packetOrOpcode, payloadOrOptions as PayloadLike, options), options);
+    if (isPacketType(second)) {
+      return this.requestMessage(toPacket(target), second, options);
+    }
+    if (!(target instanceof Packet) && isPacketMessage(target)) {
+      throw new NalixStatus(StatusCode.INVALID_ARGUMENT, 'Pass the packet class of the reply');
+    }
+    return this._requests.execute(target as Packet, (second as RequestOptions) ?? {});
+  }
+
+  /** request() that returns failures instead of throwing them. Matches TryRequestAsync in the C# SDK. */
+  public tryRequest<T>(
+    message: Packet | PacketMessage,
+    reply: PacketType<T>,
+    options?: RequestOptions
+  ): Promise<RequestOutcome<T>> {
+    return toOutcome(this.request(message, reply, options));
+  }
+
+  private async requestMessage<T>(packet: Packet, reply: PacketType<T>, options: RequestOptions): Promise<T> {
+    const sequenceId = packet.sequenceId || this.nextSequenceId();
+    const { opcode, flags, priority, payload } = packet;
+    const matches = options.predicate ?? ((p: Packet) => p.sequenceId === sequenceId);
+    const answer = await this._requests.execute(Packet.create(opcode, payload, { flags, priority, sequenceId }), {
+      ...options,
+      predicate: (p) => p.opcode === reply.OPCODE && matches(p),
+    });
+    return readPacket(reply, answer);
+  }
+
+  /**
+   * Sends a request that many packets answer and yields them up to the one whose `isEndOfStream` is set:
+   *
+   * @example
+   * for await (const item of session.stream(query, ResultItem)) { ... }
+   *
+   * The request is sent when the first item is asked for. Leaving the loop early is fine.
+   */
+  public stream<S extends PacketSource>(
+    request: Packet | PacketMessage,
+    source: S,
+    options?: StreamOptions<PacketOf<S>>
+  ): AsyncGenerator<PacketOf<S>, void, void> {
+    return stream(this._streamHost, request, source, options);
+  }
+
+  /** Receives a whole stream and asks again when it did not complete in time. For requests that may be repeated. */
+  public collectStream<S extends PacketSource>(
+    request: Packet | PacketMessage,
+    source: S,
+    options?: CollectOptions<PacketOf<S>>
+  ): Promise<PacketOf<S>[]> {
+    return collectStream(this._streamHost, request, source, options);
+  }
+
+  /**
+   * Sends a request that is answered by a header and one stream per packet class:
+   *
+   * @example
+   * const { header, items: [entries, notes] } = await session.requestWithStreams(open, Summary, [Entry, Note]);
+   */
+  public requestWithStreams<H, const S extends readonly PacketType<unknown>[]>(
+    request: Packet | PacketMessage,
+    header: PacketType<H>,
+    items: S,
+    options?: CompositeOptions
+  ): Promise<{ header: H; items: StreamItems<S> }> {
+    return requestWithStreams(this._streamHost, request, header, items, options);
   }
 
   public sendJson(opcode: number, data: any, options?: PacketCreateOptions): number {

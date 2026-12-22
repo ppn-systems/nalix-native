@@ -5,6 +5,7 @@ import { decodeDirective, directiveToStatus } from '../../../codec/protocol-fram
 import { FramePipeline } from '../../../codec/transforms/frame-pipeline.js';
 import { SequenceCounter, STREAM_REPLAY_WINDOW } from '../../../environment/sequencing/sequence-counter.js';
 import { SessionState } from '../session-state.js';
+import { PacketRoutes } from './packet-routes.js';
 import { PendingRequestManager } from './pending-request-table.js';
 import { SubscriptionManager } from './session-event-dispatcher.js';
 
@@ -17,6 +18,7 @@ export class InboundFrameHandler {
     private readonly _maxMessageSize: number,
     private readonly _state: SessionState,
     private readonly _pending: PendingRequestManager,
+    private readonly _routes: PacketRoutes,
     private readonly _events: SubscriptionManager
   ) {}
 
@@ -64,9 +66,9 @@ export class InboundFrameHandler {
     }
   }
 
-  /** Routes a decoded packet: verdict on a request, reply to a request, or push to subscribers. */
+  /** Routes a decoded packet: verdict on a request, reply to a request, part of a stream, or push to subscribers. */
   public dispatch(packet: Packet): void {
-    if (this.tryRejectByDirective(packet) || this._pending.tryResolve(packet)) {
+    if (this.tryRejectByDirective(packet) || this._pending.tryResolve(packet) || this._routes.deliver(packet)) {
       return;
     }
     this._events.dispatchPacket(packet);
@@ -82,7 +84,7 @@ export class InboundFrameHandler {
         ? err
         : new NalixStatus(StatusCode.DATA_LOSS, `Inbound frame rejected: ${(err as Error)?.message ?? String(err)}`);
     if (packet) {
-      this._pending.cancel(packet.header.sequenceId, status);
+      void (this._pending.cancel(packet.header.sequenceId, status) || this._routes.fail(packet.header.sequenceId, status));
     }
     this._events.dispatchError(status);
   }
@@ -120,10 +122,13 @@ export class InboundFrameHandler {
     }
     try {
       const directive = decodeDirective(packet);
+      if (directive.type !== ControlType.FAIL || directive.sequenceId === 0) {
+        return false;
+      }
+      const status = directiveToStatus(directive);
       return (
-        directive.type === ControlType.FAIL &&
-        directive.sequenceId !== 0 &&
-        this._pending.rejectFor(directive.sequenceId, directive.arg0, directiveToStatus(directive))
+        this._pending.rejectFor(directive.sequenceId, directive.arg0, status) ||
+        this._routes.fail(directive.sequenceId, status, directive.arg0)
       );
     } catch {
       return false; // malformed directive: let subscribers see the raw frame

@@ -7,6 +7,9 @@ export type StateCallback = (state: ConnectivityState) => void;
 /** Receives inbound frames that could not be decoded (bad decrypt, bad decompress, malformed). */
 export type ErrorCallback = (error: NalixStatus) => void;
 
+/** Receives why a connection ended; CANCELLED when that was asked for. */
+export type DisconnectedCallback = (reason: NalixStatus) => void;
+
 /** Runs when the session is authenticated and usable: after a handshake, a resume or a completed reconnect. */
 export type ReadyCallback = () => void;
 
@@ -43,6 +46,7 @@ export class SubscriptionManager {
   private readonly _opcodeListeners: Map<number, Set<PacketCallback>> = new Map();
   private readonly _errorListeners: Set<ErrorCallback> = new Set();
   private readonly _readyListeners: Set<ReadyCallback> = new Set();
+  private readonly _disconnectedListeners: Set<DisconnectedCallback> = new Set();
 
   /** Subscribes to inbound frame decode failures. */
   public subscribeError(callback: ErrorCallback): Subscription {
@@ -62,6 +66,11 @@ export class SubscriptionManager {
   /** Subscribes to the session becoming authenticated and usable. */
   public subscribeReady(callback: ReadyCallback): Subscription {
     return addTo(this._readyListeners, callback);
+  }
+
+  /** Subscribes to connections ending. */
+  public subscribeDisconnected(callback: DisconnectedCallback): Subscription {
+    return addTo(this._disconnectedListeners, callback);
   }
 
   /** Subscribes to packets matching a specific OpCode. */
@@ -100,6 +109,10 @@ export class SubscriptionManager {
     invokeAll(this._readyListeners);
   }
 
+  public dispatchDisconnected(reason: NalixStatus): void {
+    invokeAll(this._disconnectedListeners, reason);
+  }
+
   /** Clears all active subscriptions. */
   public clear(): void {
     this._packetListeners.clear();
@@ -107,5 +120,6 @@ export class SubscriptionManager {
     this._opcodeListeners.clear();
     this._errorListeners.clear();
     this._readyListeners.clear();
+    this._disconnectedListeners.clear();
   }
 }
