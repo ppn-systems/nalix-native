@@ -32,3 +32,20 @@ impl TimeSync {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_types_and_other_packets_apart() {
+        let message = TimeSync { control_type: ControlType::TIMESYNCRESPONSE, unix_ms: -2, mono_ticks: 0x0102_0304 };
+        let mut packet = message.to_packet();
+        assert_eq!(TimeSync::from_packet(&packet).unwrap(), message);
+        assert!(TimeSync::is_type(&packet, ControlType::TIMESYNCRESPONSE));
+        assert!(!TimeSync::is_type(&packet, ControlType::TIMESYNCREQUEST));
+
+        packet.header.opcode = ProtocolOpCode::SYSTEM_CONTROL.0;
+        assert!(!TimeSync::is_type(&packet, ControlType::TIMESYNCRESPONSE));
+    }
+}

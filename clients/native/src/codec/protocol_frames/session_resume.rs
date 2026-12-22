@@ -42,3 +42,21 @@ impl ResumeMessage {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_requests_from_responses_and_other_packets() {
+        let message = ResumeMessage { session_token: 0x0102_0304, reason: ProtocolReason(0x0506), proof: [7; 32] };
+        let mut packet = message.to_packet(ResumeStage::Response);
+        assert_eq!(packet.payload.len(), SIZE);
+        assert_eq!(ResumeMessage::from_packet(&packet).unwrap(), message);
+        assert!(ResumeMessage::is_stage(&packet, ResumeStage::Response));
+        assert!(!ResumeMessage::is_stage(&packet, ResumeStage::Request));
+
+        packet.header.opcode = ProtocolOpCode::SYSTEM_CONTROL.0;
+        assert!(!ResumeMessage::is_stage(&packet, ResumeStage::Response));
+    }
+}

@@ -16,7 +16,6 @@ pub const TAG_SIZE: usize = 16;
 /// An authenticated cipher the envelope can carry. Another suite is another implementation plus one line in
 /// [`suite`]; the envelope code does not change.
 pub trait AeadSuite: Send + Sync {
-    fn suite_type(&self) -> CipherSuiteType;
     fn nonce_size(&self) -> usize;
     /// Returns ciphertext || tag.
     fn seal(&self, key: &[u8; KEY_SIZE], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> Vec<u8>;
@@ -36,10 +35,6 @@ pub fn suite(suite_type: CipherSuiteType) -> Result<&'static dyn AeadSuite> {
 struct ChaCha20Poly1305Suite;
 
 impl AeadSuite for ChaCha20Poly1305Suite {
-    fn suite_type(&self) -> CipherSuiteType {
-        CipherSuiteType::CHACHA20_POLY1305
-    }
-
     fn nonce_size(&self) -> usize {
         12
     }
@@ -81,10 +76,6 @@ impl Salsa20Poly1305Suite {
 }
 
 impl AeadSuite for Salsa20Poly1305Suite {
-    fn suite_type(&self) -> CipherSuiteType {
-        CipherSuiteType::SALSA20_POLY1305
-    }
-
     fn nonce_size(&self) -> usize {
         8
     }

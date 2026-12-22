@@ -95,6 +95,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_its_opcode_makes_a_directive() {
+        assert!(Directive::is_directive(&Packet::new(ProtocolOpCode::SYSTEM_DIRECTIVE.0, [0; SIZE])));
+        assert!(!Directive::is_directive(&Packet::new(ProtocolOpCode::SYSTEM_CONTROL.0, [0; SIZE])));
+    }
+
+    #[test]
     fn refusals_map_to_status_codes() {
         use ProtocolReason as R;
         use StatusCode::*;
