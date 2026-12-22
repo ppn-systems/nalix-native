@@ -100,7 +100,10 @@ internal sealed class ProjectLoader
 
     private static Task<string> EvaluateAsync(string path, string[] arguments, CancellationToken cancellationToken)
         => DotnetCommand.RunAsync(
-            Path.GetDirectoryName(path)!, ["msbuild", path, "-nologo", "-verbosity:quiet", .. arguments], cancellationToken);
+            Path.GetDirectoryName(path)!,
+            // One process: others would stay for the next build and keep the output open, so that it never ends.
+            ["msbuild", path, "-nologo", "-verbosity:quiet", "-maxCpuCount:1", "-nodeReuse:false", .. arguments],
+            cancellationToken);
 
     private static string ReadText(JsonElement item, string name)
         => item.TryGetProperty(name, out JsonElement value) ? value.GetString() ?? "" : "";
