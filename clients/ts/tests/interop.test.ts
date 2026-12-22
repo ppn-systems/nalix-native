@@ -1,5 +1,5 @@
 /**
- * Runs against a real Nalix host (tests/InteropHost). Set NALIX_INTEROP_WS, for example ws://127.0.0.1:27312/ws;
+ * Runs against a real Nalix host (tests/Nalix.InteropHost). Set NALIX_INTEROP_WS, for example ws://127.0.0.1:27312/ws;
  * skipped otherwise.
  */
 import { test } from 'node:test';
@@ -49,7 +49,7 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await count(first, 1);
   await count(first, 200);
 
-  // The same with the classes NXProto generates from tests/InteropHost.
+  // The same with the classes NxProto generates from tests/Nalix.InteropHost.
   const message = new EchoPacket();
   message.data = new Uint8Array(5000).fill(7);
   assert.deepEqual((await first.request(message, EchoPacket)).data, message.data);

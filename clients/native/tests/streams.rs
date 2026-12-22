@@ -33,7 +33,7 @@ fn values(packets: &[Packet]) -> Vec<u8> {
     packets.iter().map(|p| p.payload[0]).collect()
 }
 
-/// Written like the types NXProto generates.
+/// Written like the types NxProto generates.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Count {
     value: u8,
@@ -41,15 +41,15 @@ struct Count {
 
 impl Count {
     const OPCODE: u16 = COUNT;
-    const FIXED_SIZE: usize = 7;
+    const MIN_SIZE: usize = 7;
 
-    fn serialize(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+    fn encode(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
         let target = buf.get_mut(..7).ok_or("too small")?;
         target.copy_from_slice(&[0, 0, 0, 0, 0, 0, self.value]);
         Ok(7)
     }
 
-    fn deserialize(buf: &[u8]) -> std::result::Result<Self, String> {
+    fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
         buf.get(6).map(|v| Self { value: *v }).ok_or("too small".into())
     }
 }
@@ -71,9 +71,9 @@ struct Text {
 
 impl Text {
     const OPCODE: u16 = ECHO;
-    const FIXED_SIZE: usize = 7;
+    const MIN_SIZE: usize = 7;
 
-    fn serialize(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+    fn encode(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
         let size = 7 + self.text.len();
         let target = buf.get_mut(6..size).ok_or("too small")?;
         target[0] = self.is_end_of_stream.into();
@@ -81,7 +81,7 @@ impl Text {
         Ok(size)
     }
 
-    fn deserialize(buf: &[u8]) -> std::result::Result<Self, String> {
+    fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
         let text = String::from_utf8(buf[7..].to_vec()).map_err(|e| e.to_string())?;
         Ok(Self { text, is_end_of_stream: buf[6] != 0 })
     }

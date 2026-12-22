@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/NxProto/NxProto.csproj" />
+  <Project Path="tests/NxProto.Tests/NxProto.Tests.csproj" />
+  <Project Path="tests/NxProto.Tests.Contracts/NxProto.Tests.Contracts.csproj" />
+</Solution>

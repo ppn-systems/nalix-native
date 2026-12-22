@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<!-- Hints on throughput and localization, which do not matter to a test host. -->
+		<NoWarn>$(NoWarn);CA1303;NALIX037;NALIX040;NALIX041</NoWarn>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+		<PackageReference Include="Nalix.Abstractions" Version="14.4.5" />
+		<PackageReference Include="Nalix.Codec" Version="14.4.5" />
+		<PackageReference Include="Nalix.Hosting" Version="14.4.5" />
+	</ItemGroup>
+
+</Project>

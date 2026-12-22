@@ -14,7 +14,7 @@ import {
 } from '../src/index.js';
 import { FakeWs, WireSession, plainFrame, tick, withFakeWs } from './support.js';
 
-/** Written like the classes NXProto generates: the header starts empty. */
+/** Written like the classes NxProto generates: the header starts empty. */
 abstract class Item {
   public header: PacketHeader = new PacketHeader();
   constructor(

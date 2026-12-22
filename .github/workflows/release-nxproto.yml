@@ -1,4 +1,4 @@
-name: CD Release NXProto Tool
+name: CD Release NxProto Tool
 
 on:
   # Tag push only: publishing a GitHub release also pushes its tag, so listening to
@@ -44,7 +44,10 @@ jobs:
 
     - name: Publish Single File Binary
       run: |
-        dotnet publish nxproto/src/NXProto.Cli/NXProto.Cli.csproj -c Release -r ${{ matrix.rid }} -p:PublishSingleFile=true -p:PublishTrimmed=false --self-contained true -o ./dist/${{ matrix.rid }}
+        dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r ${{ matrix.rid }} -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true --self-contained true -o ./dist/${{ matrix.rid }}
+
+    - name: Try the Binary
+      run: ./dist/${{ matrix.rid }}/${{ matrix.binary_name }} examples/contracts/Chat.Contracts.csproj --ts ./try
 
     - name: Zip Binary (Windows)
       if: matrix.os == 'windows-latest'

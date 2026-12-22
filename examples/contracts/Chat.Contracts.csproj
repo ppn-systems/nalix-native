@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Nalix.Abstractions" Version="14.4.5" />
+		<PackageReference Include="Nalix.Codec" Version="14.4.5" />
+	</ItemGroup>
+
+</Project>

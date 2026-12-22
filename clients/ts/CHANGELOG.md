@@ -20,6 +20,10 @@ Targets **Nalix 14.4.5** (previously 14.4.1).
 
 ### Added
 
+- **Packet classes**: the classes NxProto generates work in `send`, `request`, `on` and `once`, typed and without opcodes.
+- **Streams**: `stream`, `collectStream` and `requestWithStreams` for requests that many packets answer.
+- **Pushes without callbacks**: `channel` and `waitFor`.
+- **`tryRequest`** returns failures as values, and everything that waits takes an `AbortSignal`.
 - **Request retries** (`RequestOptions`): `retryCount`, `retryDelayMs`, `deadlineMs`, `retryOnRejection`,
   `maxRetryAfterMs`. All off by default. Every attempt keeps the sequence ID.
 - **Server retry hints:** a rejected request exposes `details.retryAfterMs` and `details.credit`. A FAIL directive with

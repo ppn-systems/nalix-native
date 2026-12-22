@@ -31,5 +31,5 @@ jobs:
 
     - name: Compile and Run Generated C Codec Tests
       run: |
-        gcc -Wall -Wextra -Werror -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packet_test.c -o packet_test
-        ./packet_test
+        gcc -Wall -Wextra -Werror -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packets_test.c -o packets_test
+        ./packets_test

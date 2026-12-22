@@ -1,0 +1,219 @@
+# TypeScript guide
+
+How to use [`@ppnsys/nalix-sdk`](../../clients/ts) in browsers and on Node.js 22 or later. The packets are those of the
+[example contracts](../../examples/contracts).
+
+```bash
+npm install @ppnsys/nalix-sdk
+```
+
+## Connecting
+
+```typescript
+import { NalixClient } from '@ppnsys/nalix-sdk';
+
+const client = await NalixClient.connect('wss://example.com/ws/');
+```
+
+`connect` opens the connection and authenticates it. For options, see
+[Reconnecting](#reconnecting-keep-alive-and-server-trust).
+
+## Packet classes
+
+Pass the classes [NxProto](nxproto.md) generates from your C# packets. Requests, replies and pushes are then typed and
+need no opcodes:
+
+```typescript
+import { HistoryItem, HistoryQuery, ChatMessage, LoginReply, LoginRequest } from './packets.js';
+
+const login = new LoginRequest();
+login.user = 'ana';
+const reply = await client.request(login, LoginReply); // reply: LoginReply
+
+client.on(ChatMessage, (chat) => console.log(chat.text));
+client.send(new ChatMessage());
+
+// Failures as values instead of exceptions
+const outcome = await client.tryRequest(login, LoginReply);
+if (!outcome.ok) console.log(outcome.kind, outcome.error.message); // timeout, rejected, unavailable, ...
+```
+
+Many packets in reply to one request, up to the one whose `isEndOfStream` is set:
+
+```typescript
+const query = new HistoryQuery();
+query.limit = 50;
+for await (const item of client.stream(query, HistoryItem, { inactivityTimeoutMs: 10000 })) console.log(item.text);
+
+const all = await client.collectStream(query, HistoryItem); // asks again once if it stalls
+```
+
+`requestWithStreams` is for a reply with a header packet and one or more streams after it.
+
+Pushes without callbacks:
+
+```typescript
+const chats = client.channel(ChatMessage, { capacity: 100 }); // drops the oldest when full
+for await (const chat of chats) console.log(chat.text);       // or chats.tryReceive() once per frame
+
+const next = await client.waitFor(ChatMessage, (chat) => chat.sender === 'ana', { timeoutMs: 30000 });
+```
+
+Everything that waits takes an `AbortSignal` as `signal`. An opcode works in place of a class for `stream`, `channel`
+and `waitFor`; they then give raw packets.
+
+### Coming from the C# SDK
+
+| `Nalix.SDK` (C#) | here |
+| --- | --- |
+| `SendAsync`, `SendControlAsync` | `send`, `sendControl` |
+| `RequestAsync<T>`, `TryRequestAsync<T>` | `request`, `tryRequest` |
+| `StreamAsync`, `CollectStreamAsync`, `RequestWithStreamAsync` | `stream`, `collectStream`, `requestWithStreams` |
+| `SubscribeChannel`, `AwaitPacketAsync` | `channel`, `waitFor` |
+| `On<T>`, `OnOnce` | `on`, `once` |
+| `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | `onStateChange`, `onDisconnected`, `onReady`, `onError` |
+
+## JSON
+
+Without generated classes, send objects as JSON:
+
+```typescript
+interface UserProfile {
+  id: number;
+  name: string;
+  role: string;
+}
+
+const profile = await client.requestJson<UserProfile>(0x0200, { userId: 42 });
+console.log(`Hello, ${profile.name} (${profile.role})`);
+```
+
+Pushes work the same way:
+
+```typescript
+interface Notice {
+  from: string;
+  text: string;
+}
+
+const sub = client.onJson<Notice>(0x0300, (msg, packet) => {
+  console.log(`[${msg.from}]: ${msg.text} (seq: ${packet.sequenceId})`);
+});
+
+sub.unsubscribe();
+```
+
+To send without waiting for a reply:
+
+```typescript
+const seq = client.sendJson(0x0400, { status: 'ONLINE', timestamp: Date.now() });
+```
+
+## Errors
+
+Inbound frames that cannot be decrypted, decompressed or parsed are reported through `onError`. If the frame's
+sequence ID matches an in-flight request, that request rejects with the same `NalixStatus` (for example `DATA_LOSS`)
+instead of timing out:
+
+```typescript
+client.onError((err) => {
+  console.warn(`Dropped inbound frame: ${err.code} ${err.message}`);
+});
+```
+
+### Requests the server rejected
+
+When the host drops a request under backpressure it answers with a `SYSTEM_DIRECTIVE` (`FAIL` / `RATE_LIMITED` /
+advice `RETRY`, flagged transient) that echoes the request's sequence ID. The request rejects at once instead of
+timing out. `details.retryAfterMs` and `details.credit` carry the server's hints when it sent any:
+
+```typescript
+try {
+  await client.request(0x0200, payload);
+} catch (err) {
+  if (err instanceof NalixStatus && err.details?.advice === ProtocolAdvice.RETRY) {
+    console.log(`server asks to wait ${err.details.retryAfterMs ?? 0} ms`);
+  }
+}
+```
+
+The SDK can retry for you, inside one overall deadline. Use it for idempotent requests: a reply can be lost after the
+server has done the work.
+
+```typescript
+await client.request(0x0200, payload, {
+  timeoutMs: 2000,        // per attempt
+  retryCount: 3,          // extra attempts after a timeout
+  retryDelayMs: 200,      // doubles, +/-20% jitter
+  retryOnRejection: true, // also when the server rejects with advice RETRY
+  deadlineMs: 10000,      // everything together
+});
+```
+
+## Ping and time
+
+```typescript
+const rttMs = await client.ping();
+console.log(`RTT: ${rttMs.toFixed(2)} ms`);
+
+const { rttMs: syncRtt, offsetMs } = await client.syncTime();
+console.log(`Server offset: ${offsetMs.toFixed(2)} ms`);
+```
+
+## Disconnecting and resuming
+
+```typescript
+await client.disconnectGracefully();
+
+const { resumed } = await client.connectWithResume();
+console.log(`Session resumed: ${resumed}`);
+```
+
+If the host rejects the resume (for example `SESSION_EXPIRED`), it ends that connection; `connectWithResume()`
+then opens a fresh connection and runs a full handshake, and `reason` says why the resume failed.
+
+To resume from a new session object (for example after the page created its client anew), pass the old
+`SessionState` to the constructor. It carries the key, the token and the envelope sequence counters:
+
+```typescript
+const next = new NalixClient(url, previous.sessionState);
+await next.connectWithResume();
+```
+
+## How connections end
+
+Nalix hosts end WebSocket connections with a close frame: `1000` for a normal close, `1001` when the host shuts
+down and `1009` when a message is larger than the host allows. In-flight requests reject with a `NalixStatus`
+whose `details.closeCode` / `details.closeReason` carry it (`1001` maps to `UNAVAILABLE` with reason
+`SERVER_SHUTDOWN`), and `session.lastClose` records how the last connection ended.
+
+`disconnect()` sends a `1000` close frame and waits for the peer's close frame, at most 2 seconds
+(`CLOSE_HANDSHAKE_TIMEOUT_MS`, the bound the host uses), so a `DISCONNECT` control frame written just before
+reaches the host. The state is `SHUTDOWN` immediately; `close()` does the same without waiting.
+
+Hosts close connections that do not authenticate within their handshake timeout, so run `handshake()` (or
+`connectWithResume()`) right after `connect()`. `NalixClient.connect(url)` does this for you.
+
+## Reconnecting, keep-alive and server trust
+
+```typescript
+const client = new NalixClient({
+  url: 'wss://example.com/ws/',
+  autoReconnect: true,
+  heartbeatIntervalMs: 15000, // ping; 3 missed PONGs drop the connection
+  serverPublicKey: loadKey(), // undefined on first use: the key is then trusted once and pinned
+  onServerKeyTrusted: (key) => storeKey(key),
+});
+
+// The server knows nothing about the old session after a full handshake: log in again before the client is "ready".
+client.onReauthenticate = () => login(client);
+
+await client.connect();
+await client.connectWithResume();
+await client.waitUntilReady(10000); // returns at once, or when a running reconnect has finished
+```
+
+Hosts set up with a WebSocket subprotocol also accept clients that request none, so `subprotocol` can be left out.
+Browsers refuse a host that does not answer the one they requested.
+
+`client.updateCipher(CipherSuiteType.Salsa20Poly1305)` switches the cipher of a running session.

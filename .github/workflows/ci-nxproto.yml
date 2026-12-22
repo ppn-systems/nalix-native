@@ -1,15 +1,25 @@
-name: CI NXProto Tool (.NET)
+name: CI NxProto Tool (.NET)
 
 on:
   push:
     branches: [ main, master ]
     paths:
       - 'nxproto/**'
+      - 'scripts/**'
+      - 'examples/**'
+      - 'tests/Nalix.InteropHost/**'
+      - 'clients/*/tests/packets/**'
+      - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'nxproto/**'
+      - 'scripts/**'
+      - 'examples/**'
+      - 'tests/Nalix.InteropHost/**'
+      - 'clients/*/tests/packets/**'
+      - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   workflow_dispatch:
 
@@ -22,7 +32,7 @@ permissions:
 
 jobs:
   test-nxproto:
-    name: Build & Verify NXProto (.NET 10)
+    name: Build & Verify NxProto (.NET 10)
     runs-on: ubuntu-latest
 
     steps:
@@ -41,10 +51,21 @@ jobs:
         node-version: '22'
 
     - name: Restore Dependencies
-      run: dotnet restore nxproto/NXProto.slnx
+      run: dotnet restore nxproto/NxProto.slnx
 
     - name: Build Solution
-      run: dotnet build nxproto/NXProto.slnx -c Release --no-restore
+      run: dotnet build nxproto/NxProto.slnx -c Release --no-restore
 
-    - name: Run Tests (All 4 Projects)
-      run: dotnet test nxproto/NXProto.slnx -c Release --no-build --verbosity normal
+    - name: Run Tests
+      run: dotnet test nxproto/NxProto.slnx -c Release --no-build --verbosity normal
+
+    - name: Try the Released Binary
+      run: |
+        dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r linux-x64 -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true --self-contained true -o "$RUNNER_TEMP/nxproto"
+        "$RUNNER_TEMP/nxproto/nxproto" examples/contracts/Chat.Contracts.csproj --ts "$RUNNER_TEMP/out"
+
+    - name: Check that Generated Code is Up to Date
+      run: |
+        scripts/generate-code.sh
+        git add --intent-to-add .
+        git diff --exit-code

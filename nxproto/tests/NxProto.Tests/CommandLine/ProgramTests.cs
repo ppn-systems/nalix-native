@@ -1,0 +1,56 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using NxProto.CommandLine;
+using NxProto.Tests.Contracts;
+using Xunit;
+
+namespace NxProto.Tests.CommandLine;
+
+public sealed class ProgramTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("nxproto_").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Fact]
+    public async Task Run_WritesFilesAndListsThem()
+    {
+        (int code, string output, string errors) = await RunAsync(typeof(AllTypes).Assembly.Location, "--ts", _directory);
+
+        Assert.Equal((0, ""), (code, errors));
+        Assert.Contains("Packets: 1", output, StringComparison.Ordinal);
+        Assert.Contains("src/packets.ts", output, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(_directory, "src", "packets.ts")));
+    }
+
+    [Theory]
+    [InlineData("--help", "Usage:")]
+    [InlineData("--version", "nxproto ")]
+    public async Task Run_AnswersQuestions(string argument, string expected)
+    {
+        (int code, string output, _) = await RunAsync(argument);
+
+        Assert.Equal(0, code);
+        Assert.Contains(expected, output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(2, "Unknown option", "--nonsense")]
+    [InlineData(1, "neither a C# project nor an assembly", "notes.txt", "--c", "out")]
+    public async Task Run_ReportsErrorsApartFromOutput(int expected, string message, params string[] args)
+    {
+        (int code, string output, string errors) = await RunAsync(args);
+
+        Assert.Equal((expected, ""), (code, output));
+        Assert.Contains(message, errors, StringComparison.Ordinal);
+    }
+
+    private static async Task<(int Code, string Output, string Errors)> RunAsync(params string[] args)
+    {
+        using StringWriter output = new();
+        using StringWriter errors = new();
+        int code = await Program.RunAsync(args, output, errors).ConfigureAwait(false);
+        return (code, output.ToString(), errors.ToString());
+    }
+}
