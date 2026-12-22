@@ -18,6 +18,10 @@ Targets **Nalix 14.4.5** (previously 14.4.1).
 - `send()` / `request()` no longer modify the `Packet` they are given. `request()` rejects instead of throwing
   synchronously.
 
+### Changed
+
+- The package is half the size (60 kB unpacked): no source maps, and no comments in the JavaScript. The types keep theirs.
+
 ### Added
 
 - **Packet classes**: the classes NxProto generates work in `send`, `request`, `on` and `once`, typed and without opcodes.
