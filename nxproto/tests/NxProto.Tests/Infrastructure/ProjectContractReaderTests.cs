@@ -68,6 +68,16 @@ public sealed class ProjectContractReaderTests
     public void Opcode_IsThatOfAStaticMember(string member, int expected)
         => Assert.Equal(expected, Assert.Single(Read($"[Packet] public sealed class A {{ {member} }}")).Opcode);
 
+    [Fact]
+    public void MissingPackages_AreNamedAsTheCause()
+    {
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "Contracts", [CSharpSyntaxTree.ParseText("[Packet] public class A { [SerializeOrder(0)] public int X; [SerializeOrder(1)] public int Y; }")]);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => ProjectContractReader.Read(compilation));
+        Assert.Contains("dotnet restore", error.Message, StringComparison.Ordinal);
+    }
+
     private static List<PacketContract> Read(string source)
     {
         CSharpCompilation compilation = CSharpCompilation.Create(

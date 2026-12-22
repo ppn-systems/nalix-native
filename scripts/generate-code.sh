@@ -7,7 +7,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# Generates code for a project, whose packages have to be there to read it.
 nxproto() {
+  dotnet restore "$1"
   dotnet run --project "$root/nxproto/src/NxProto" -c Release -- "$@"
 }
 

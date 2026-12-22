@@ -62,6 +62,7 @@ jobs:
     - name: Try the Released Binary
       run: |
         dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r linux-x64 -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true --self-contained true -o "$RUNNER_TEMP/nxproto"
+        dotnet restore examples/contracts/Chat.Contracts.csproj
         "$RUNNER_TEMP/nxproto/nxproto" examples/contracts/Chat.Contracts.csproj --ts "$RUNNER_TEMP/out"
 
     - name: Check that Generated Code is Up to Date

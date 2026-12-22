@@ -36,12 +36,16 @@ public sealed partial class ChatMessage : PacketBase<ChatMessage>, IPacketStatic
 Take `nxproto` from the [releases](https://github.com/ppn-systems/nalix-native/releases), or run it from this repository:
 
 ```bash
+dotnet restore examples/contracts/Chat.Contracts.csproj
+```
+
+```bash
 dotnet run --project nxproto/src/NxProto -- examples/contracts/Chat.Contracts.csproj --c out/c --rust out/rust --ts out/ts
 ```
 
 | Argument | |
 | :--- | :--- |
-| `<contracts>` | A `.csproj`, or a `.dll` with its dependencies next to it (`dotnet publish`) |
+| `<contracts>` | A restored `.csproj`, or a `.dll` with its dependencies next to it (`dotnet publish`) |
 | `--c <directory>`, `--rust <directory>`, `--ts <directory>` | The languages to generate, at least one |
 | `-v`, `--verbose` | Print details of failures |
 | `-h`, `--help` and `--version` | |

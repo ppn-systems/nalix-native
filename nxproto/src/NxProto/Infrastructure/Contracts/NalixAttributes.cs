@@ -5,7 +5,7 @@ namespace NxProto.Infrastructure.Contracts;
 
 /// <summary>
 /// Attributes of Nalix that contracts are recognized by. They are matched by simple name, so that contracts of any Nalix
-/// version can be read, also when its assemblies are missing.
+/// version can be read.
 /// </summary>
 internal static class NalixAttributes
 {

@@ -32,6 +32,7 @@ public sealed class ProjectContractReader(Action<string> warn) : IContractReader
     }
 
     /// <summary>Reads the contracts of a compilation.</summary>
+    /// <exception cref="InvalidOperationException">The packages of the project are missing.</exception>
     public static List<PacketContract> Read(Compilation compilation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(compilation);
@@ -45,6 +46,12 @@ public sealed class ProjectContractReader(Action<string> warn) : IContractReader
             {
                 if (model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol symbol && IsPacket(symbol) && seen.Add(symbol))
                 {
+                    // Without the types of Nalix, attributes have no arguments and every member would seem to have order 0.
+                    if (FindAttribute(symbol, NalixAttributes.Packet)!.AttributeClass!.TypeKind == TypeKind.Error)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{symbol.ToDisplayString()}' uses types that cannot be found. Run 'dotnet restore' on the project first.");
+                    }
                     contracts.Add(new PacketContract(
                         symbol.Name, symbol.ToDisplayString(), ReadOpcode(symbol, compilation), [.. ReadMembers(symbol)]));
                 }

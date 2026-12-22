@@ -36,4 +36,5 @@
 
 - Every supported type is read and written as Nalix does, which tests now check against Nalix itself.
 - The released binaries read `.csproj` files again. They missed a part of the compiler.
+- A project whose packages are missing gives an error that says so.
 - Generated Rust does not fail the formatting check of the project it is in.

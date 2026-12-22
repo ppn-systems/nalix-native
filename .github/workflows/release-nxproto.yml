@@ -47,7 +47,9 @@ jobs:
         dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r ${{ matrix.rid }} -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true --self-contained true -o ./dist/${{ matrix.rid }}
 
     - name: Try the Binary
-      run: ./dist/${{ matrix.rid }}/${{ matrix.binary_name }} examples/contracts/Chat.Contracts.csproj --ts ./try
+      run: |
+        dotnet restore examples/contracts/Chat.Contracts.csproj
+        ./dist/${{ matrix.rid }}/${{ matrix.binary_name }} examples/contracts/Chat.Contracts.csproj --ts ./try
 
     - name: Zip Binary (Windows)
       if: matrix.os == 'windows-latest'
