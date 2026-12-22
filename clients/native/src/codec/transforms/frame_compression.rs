@@ -87,5 +87,28 @@ mod tests {
         let mut frame = compress(&[7u8; 1000]).unwrap();
         frame[..4].copy_from_slice(&(MAX_ORIGINAL_SIZE as i32).to_le_bytes());
         assert!(decompress(&frame).unwrap_err().message.contains("implausible"));
+
+        // The most it may claim is still tried, and one byte more is not.
+        let block = frame.len() - HEADER_SIZE;
+        for (extra, refused) in [(0, false), (1, true)] {
+            let claim = (block * MAX_EXPANSION + 64 + extra) as i32;
+            frame[..4].copy_from_slice(&claim.to_le_bytes());
+            assert_eq!(decompress(&frame).unwrap_err().message.contains("implausible"), refused, "{claim}");
+        }
+    }
+
+    #[test]
+    fn saving_exactly_an_eighth_is_enough() {
+        let random = crate::environment::random::secure_random::<600>().unwrap();
+        let (mut exact, mut short) = (false, false);
+        for zeros in 0..200 {
+            let data = [&random[..], &vec![0; zeros]].concat();
+            let limit = data.len() - data.len() / 8;
+            let block = lz4_flex::block::compress(&data).len();
+            assert_eq!(compress(&data).is_some(), block <= limit, "{zeros}");
+            exact |= block == limit;
+            short |= block == limit + 1;
+        }
+        assert!(exact && short);
     }
 }
