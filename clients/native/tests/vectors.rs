@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use nalix::codec::protocol_frames::ProofOfWorkChallenge;
 use nalix::codec::security::aead::suite;
-use nalix::codec::security::{handshake_x25519 as handshake, proof_of_work};
+use nalix::codec::security::{handshake_x25519 as handshake, proof_of_work, session_resume_proof};
 use nalix::codec::transforms::{frame_compression, frame_pipeline};
 use nalix::{flags, CipherSuiteType};
 
@@ -92,7 +92,7 @@ fn encrypted_frames_are_those_of_nalix() {
 #[test]
 fn keys_and_proofs_are_those_of_nalix() {
     let lines = vectors("keys.txt");
-    assert!(lines.len() > 80);
+    assert!(lines.len() == 110);
     for line in lines {
         let (kind, fields) = line.split_first().unwrap();
         if kind == "work" {
@@ -104,6 +104,15 @@ fn keys_and_proofs_are_those_of_nalix() {
             };
             let solution = proof_of_work::solve(&challenge, Instant::now() + Duration::from_secs(20)).unwrap();
             assert_eq!(solution, fields[3].parse::<i64>().unwrap());
+            continue;
+        }
+        if let Some(direction) = kind.strip_prefix("resume-") {
+            let (secret, token, window) = (key(&fields[0]), fields[1].parse().unwrap(), fields[2].parse().unwrap());
+            let proof = match direction {
+                "request" => session_resume_proof::request_proof,
+                _ => session_resume_proof::response_proof,
+            };
+            assert_eq!(proof(&secret, token, window), key(&fields[3]), "{kind}");
             continue;
         }
         let keys: Vec<[u8; 32]> = fields.iter().map(|f| key(f)).collect();

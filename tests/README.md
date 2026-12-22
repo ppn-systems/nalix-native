@@ -25,6 +25,7 @@ input that Nalix does not accept.
 | `cipher.txt`, `good` | key, cipher suite, sequence number, plain packet, encrypted packet |
 | `cipher.txt`, `damaged` | key, encrypted packet, result |
 | `keys.txt`, `work` | nonce, difficulty, timestamp, solution |
+| `keys.txt`, `resume-…` | session secret, token, time window, proof |
 | `keys.txt`, others | inputs, result |
 
 They are written again after a change to

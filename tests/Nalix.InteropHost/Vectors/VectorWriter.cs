@@ -171,6 +171,27 @@ internal sealed class VectorWriter
             yield return string.Create(
                 CultureInfo.InvariantCulture, $"work {Hex(a)} {difficulty} {ticks} {ProofOfWorkSolver.SolveChallenge(a.AsSpan(), difficulty, ticks)}");
         }
+
+        for (int i = 0; i < 10; i++)
+        {
+            Bytes32 secret = new(this.Bytes(32));
+            ulong token = i == 0 ? ulong.MaxValue : BinaryPrimitives.ReadUInt64LittleEndian(this.Bytes(8));
+            long window = 60_000_000 + i;
+            yield return ResumeProof("resume-request", secret, [], token, window);
+            yield return ResumeProof("resume-response", secret, "nalix.resume.response"u8, token, window);
+        }
+    }
+
+    // Nalix keeps SessionResumeProof to itself and takes the window from the clock, so only the HMAC is its own here.
+    // Resuming a session of the real host, in the interop tests, checks the message.
+    private static string ResumeProof(string kind, Bytes32 secret, ReadOnlySpan<byte> label, ulong token, long window)
+    {
+        byte[] message = [.. label, .. new byte[16]];
+        BinaryPrimitives.WriteUInt64LittleEndian(message.AsSpan(label.Length), token);
+        BinaryPrimitives.WriteInt64LittleEndian(message.AsSpan(label.Length + 8), window);
+        byte[] proof = new byte[32];
+        HmacKeccak256.Compute(secret.AsSpan(), message, proof);
+        return string.Create(CultureInfo.InvariantCulture, $"{kind} {Hex(secret)} {token} {window} {Hex(proof)}");
     }
 
     private static byte[] Header(PacketFlags flags)

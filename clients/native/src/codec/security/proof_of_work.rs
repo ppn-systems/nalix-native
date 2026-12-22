@@ -46,7 +46,8 @@ mod tests {
         assert!(verify(&challenge, solution));
         assert_eq!(hash(&challenge, solution)[0], 0);
         challenge.difficulty = 255;
-        let error = solve(&challenge, Instant::now() + Duration::from_millis(20)).unwrap_err();
+        // Long enough for the clock to be read more than once.
+        let error = solve(&challenge, Instant::now() + Duration::from_millis(400)).unwrap_err();
         assert_eq!(error.code, StatusCode::DeadlineExceeded);
     }
 }

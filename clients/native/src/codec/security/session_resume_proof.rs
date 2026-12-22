@@ -48,6 +48,13 @@ mod tests {
     }
 
     #[test]
+    fn a_window_lasts_half_a_minute() {
+        let seconds = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let (before, window, after) = (seconds(), current_window(), seconds());
+        assert!((window * 30..window * 30 + 30).any(|second| (before..=after).contains(&second)));
+    }
+
+    #[test]
     fn windows_two_steps_away_are_refused() {
         let (secret, now) = ([3u8; 32], current_window());
         // The clock may pass into the next window between the two readings, so -2 and +3 are the nearest certain ones.

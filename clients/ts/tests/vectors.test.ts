@@ -6,6 +6,7 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import { getAeadSuite } from '../src/codec/security/aead/aead-suite.js';
 import { HandshakeX25519 } from '../src/codec/security/handshake-x25519.js';
 import { solvePowChallenge } from '../src/codec/security/proof-of-work-solver.js';
+import { computeResumeProof, computeResumeResponseProof } from '../src/codec/security/session-resume-proof.js';
 import { FrameCipher } from '../src/codec/transforms/frame-cipher.js';
 import { FrameCompression } from '../src/codec/transforms/frame-compression.js';
 import { NalixStatus } from '../src/index.js';
@@ -96,11 +97,14 @@ test('vectors: keys and proofs are those of Nalix', async () => {
     agreement: (a, b) => x25519.getSharedSecret(a, b),
   };
   const lines = vectors('keys.txt');
-  assert.ok(lines.length > 80);
+  assert.ok(lines.length === 110);
   for (const [kind, ...fields] of lines as [string, ...string[]][]) {
     if (kind === 'work') {
       const challenge = { nonce: hex(fields[0]!), difficulty: Number(fields[1]), timestampTicks: BigInt(fields[2]!) };
       assert.equal(await solvePowChallenge(challenge), Number(fields[3]));
+    } else if (kind.startsWith('resume-')) {
+      const proof = kind === 'resume-request' ? computeResumeProof : computeResumeResponseProof;
+      expectResult(proof(hex(fields[0]!), BigInt(fields[1]!), BigInt(fields[2]!)), fields[3]!, kind);
     } else {
       const input = fields.slice(0, -1).map(hex) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
       expectResult(derive[kind]!(...input), fields.at(-1)!, kind);
