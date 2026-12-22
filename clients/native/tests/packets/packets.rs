@@ -82,15 +82,6 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    /// Reads the marker in front of a nullable value.
-    fn flag(&mut self) -> Result<bool, PacketError> {
-        match self.take()? {
-            [0u8] => Ok(false),
-            [1] => Ok(true),
-            _ => Err(PacketError::Malformed),
-        }
-    }
-
     /// Reads a length that the rest of the buffer can hold. Null, sent as -1, reads as empty.
     fn length(&mut self, element_size: usize) -> Result<usize, PacketError> {
         match i32::from_le_bytes(self.take()?) {
@@ -125,7 +116,6 @@ impl<'a> Reader<'a> {
 }
 
 /// Header at the start of every packet.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PacketHeader {
     pub opcode: u16,
@@ -149,18 +139,20 @@ impl PacketHeader {
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let [op0, op1, flags, priority, seq0, seq1] = Reader { buf }.take()?;
-        Ok(Self {
+        Ok(Self::from_bytes(Reader { buf }.take()?))
+    }
+
+    pub fn from_bytes([op0, op1, flags, priority, seq0, seq1]: [u8; 6]) -> Self {
+        Self {
             opcode: u16::from_le_bytes([op0, op1]),
             flags,
             priority,
             sequence_id: u16::from_le_bytes([seq0, seq1]),
-        })
+        }
     }
 }
 
 /// CountPacket: 11 bytes, opcode 0x7202.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CountPacket {
     pub header: PacketHeader,
@@ -176,17 +168,25 @@ impl CountPacket {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.put(&self.value.to_le_bytes())?;
-        w.put(&[self.is_end_of_stream as u8])?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.put(&self.value.to_le_bytes())?;
+        w.put(&[self.is_end_of_stream as u8])?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             value: i32::from_le_bytes(r.take()?),
             is_end_of_stream: r.take::<1>()? != [0],
         })
@@ -194,7 +194,6 @@ impl CountPacket {
 }
 
 /// EchoPacket: at least 10 bytes, opcode 0x7201.
-#[repr(C)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EchoPacket {
     pub header: PacketHeader,
@@ -209,16 +208,24 @@ impl EchoPacket {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.bytes(&self.data)?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.bytes(&self.data)?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             data: r.bytes()?,
         })
     }

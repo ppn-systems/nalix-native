@@ -10,30 +10,32 @@ namespace NxProto.Domain.Contracts;
 /// </summary>
 public static class WireTypeMapper
 {
-    /// <summary>
-    /// Returns the wire format of <paramref name="type"/>, or null when it has none that can be generated.
-    /// </summary>
-    public static WireType? Map(ContractType type)
+    private const string Nullable = "System.Nullable";
+    private const string Dictionary = "System.Collections.Generic.Dictionary";
+    private const int MaximumTupleItems = 5;
+
+    /// <summary>Returns the wire format of a member, or null when it has none that can be generated.</summary>
+    public static WireType? Map(ContractMember member)
     {
-        ArgumentNullException.ThrowIfNull(type);
-        return type.Arguments.Count switch
-        {
-            0 => MapSimple(type),
-            1 when IsSequence(type.FullName) => MapSequence(type.Arguments[0]),
-            _ => null
-        };
+        ArgumentNullException.ThrowIfNull(member);
+        return member.IsUnmanaged && member.Type.FullName == ContractType.Tuple ? MemoryLayout.Of(member.Type) : Map(member.Type);
     }
 
-    private static WireType? MapSimple(ContractType type)
+    /// <summary>Returns the wire format of a type that Nalix writes in one piece, or null for all others.</summary>
+    internal static WireType? MapSimple(ContractType type)
     {
+        if (type.Arguments.Count > 0)
+        {
+            return null;
+        }
+
         // Nalix types are matched by their simple name, so that the namespace may differ between versions.
         switch (type.Name)
         {
-            case "Bytes16": return new WireType.Opaque(OpaqueKind.Bytes16);
             case "Bytes32": return new WireType.Opaque(OpaqueKind.Bytes32);
-            case "Bytes64": return new WireType.Opaque(OpaqueKind.Bytes64);
+            case "Snowflake": return new WireType.Scalar(ScalarKind.UInt64);
             case "PacketHeader": return new WireType.Header();
-            case "IBufferLease" or "BufferLease": return new WireType.Binary();
+            case "BufferLease": return new WireType.Binary();
             default: break;
         }
 
@@ -60,12 +62,65 @@ public static class WireTypeMapper
         };
     }
 
-    private static WireType? MapSequence(ContractType element) => Map(element) switch
+    /// <summary>Returns the type that is to blame when a member has no wire format: that of the member or one inside it.</summary>
+    internal static ContractType FindUnsupported(ContractMember member)
+        => member.IsUnmanaged && member.Type.FullName == ContractType.Tuple ? member.Type : FindUnsupported(member.Type);
+
+    private static ContractType FindUnsupported(ContractType type)
+        => type.Members.FirstOrDefault(m => Map(m) is null) is { } member ? FindUnsupported(member)
+            : type.Arguments.FirstOrDefault(a => Map(a) is null) is { } argument ? FindUnsupported(argument) : type;
+
+    /// <summary>
+    /// Returns the wire format of a value that is not a member itself, such as an element, or null when it has none.
+    /// </summary>
+    public static WireType? Map(ContractType type)
     {
-        WireType.Scalar { Kind: ScalarKind.UInt8 } => new WireType.Binary(),
-        WireType.Scalar or WireType.Opaque or WireType.Text => new WireType.Sequence(Map(element)!),
-        _ => null // nested collections and nullable elements
-    };
+        ArgumentNullException.ThrowIfNull(type);
+
+        if (MapSimple(type) is { } simple)
+        {
+            return simple;
+        }
+        if (type.Members.Count > 0)
+        {
+            return MapStructure(TypeNames.Of(type), type.Members.Select(m => (TypeNames.Member(m.Name), Map(m))));
+        }
+        if (type.Memory.Count > 0)
+        {
+            return MemoryLayout.Of(type);
+        }
+
+        return type.FullName switch
+        {
+            Nullable => Map(type.Arguments[0]) is { } value ? new WireType.Nullable(value) : null,
+            Dictionary => Map(type.Arguments[0]) is { } key && Map(type.Arguments[1]) is { } value
+                ? new WireType.Map(key, value)
+                : null,
+            ContractType.Tuple when type.Arguments.Count is >= 2 and <= MaximumTupleItems => MapStructure(
+                TypeNames.Of(type), type.Arguments.Select((a, i) => ($"Item{i + 1}", Map(a)))),
+            _ when IsSequence(type.FullName) => Map(type.Arguments[0]) switch
+            {
+                WireType.Scalar { Kind: ScalarKind.UInt8 } => new WireType.Binary(),
+                { } element => new WireType.Sequence(element),
+                _ => null
+            },
+            _ => null
+        };
+    }
+
+    private static WireType.Composite? MapStructure(string name, IEnumerable<(string Name, WireType? Type)> parts)
+    {
+        List<WireField> fields = [];
+        foreach ((string part, WireType? type) in parts)
+        {
+            if (type is null || fields.Exists(f => f.Name == part))
+            {
+                return null;
+            }
+            fields.Add(new WireField(part, type));
+        }
+        return fields.Count > 0 ? new WireType.Composite(name, fields) : null;
+    }
 
     private static bool IsSequence(string fullName) => fullName is ContractType.Array
         or "System.Memory"

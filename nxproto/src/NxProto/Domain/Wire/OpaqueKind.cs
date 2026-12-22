@@ -8,14 +8,8 @@ namespace NxProto.Domain.Wire;
 /// <summary>Fixed-size values with an inner layout of their own.</summary>
 public enum OpaqueKind
 {
-    /// <summary>16 raw bytes.</summary>
-    Bytes16,
-
     /// <summary>32 raw bytes.</summary>
     Bytes32,
-
-    /// <summary>64 raw bytes.</summary>
-    Bytes64,
 
     /// <summary>The memory layout of a .NET Guid.</summary>
     Guid,

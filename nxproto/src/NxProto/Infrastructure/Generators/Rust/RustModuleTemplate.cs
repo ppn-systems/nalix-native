@@ -16,10 +16,17 @@ internal static class RustModuleTemplate
         CodeBuilder code = new();
         RustRuntimeTemplate.Write(code, packets);
 
+        foreach (WireType.Composite composite in PacketSchema.TypesIn(packets).OfType<WireType.Composite>())
+        {
+            WriteStruct(code, composite.Name, composite.Fields);
+            _ = code.AppendLine($"impl {composite.Name} {{");
+            WriteFunctions(code, composite.Fields);
+        }
         foreach (PacketSchema packet in packets)
         {
-            WriteStruct(code, packet);
-            WriteDefault(code, packet);
+            string size = (packet.IsVariable ? "at least " : "") + packet.MinimumSize;
+            _ = code.AppendLine($"/// {packet.Name}: {size} bytes, opcode 0x{packet.Opcode:X4}.");
+            WriteStruct(code, packet.Name, packet.Fields);
             WriteCodec(code, packet);
         }
 
@@ -30,54 +37,21 @@ internal static class RustModuleTemplate
             """).ToString();
     }
 
-    private static void WriteStruct(CodeBuilder code, PacketSchema packet)
+    private static void WriteStruct(CodeBuilder code, string name, IReadOnlyList<WireField> fields)
     {
-        string size = (packet.IsVariable ? "at least " : "") + packet.MinimumSize;
-        string copy = packet.Fields.Any(f => f.Type is WireType.Prefixed) ? "" : ", Copy";
-        string @default = DerivesDefault(packet) ? ", Default" : "";
+        string copy = fields.Any(f => OwnsMemory(f.Type)) ? "" : ", Copy";
         _ = code.AppendLine($$"""
-            /// {{packet.Name}}: {{size}} bytes, opcode 0x{{packet.Opcode:X4}}.
-            #[repr(C)]
-            #[derive(Debug, Clone{{copy}}{{@default}}, PartialEq)]
-            pub struct {{packet.Name}} {
+            #[derive(Debug, Clone{{copy}}, Default, PartialEq)]
+            pub struct {{name}} {
             """);
-        foreach (PacketField field in packet.Fields)
+        foreach (WireField field in fields.Where(f => !f.IsPadding))
         {
-            string type = RustTypeMapper.Name(field.Type);
-            _ = code.AppendLine($"    pub {RustNaming.Field(field.Name)}: {(field.IsNullable ? $"Option<{type}>" : type)},");
+            _ = code.AppendLine($"    pub {RustNaming.Field(field.Name)}: {RustTypeMapper.Name(field.Type)},");
         }
         _ = code.AppendLine("}").AppendLine();
     }
 
-    // Rust derives Default only for arrays of up to 32 elements.
-    private static bool DerivesDefault(PacketSchema packet) => !packet.Fields.Any(IsLongArray);
-
-    private static bool IsLongArray(PacketField field) => field is { IsNullable: false, Type: WireType.Opaque { MinimumSize: > 32 } };
-
-    private static void WriteDefault(CodeBuilder code, PacketSchema packet)
-    {
-        if (DerivesDefault(packet))
-        {
-            return;
-        }
-
-        _ = code.AppendLine($$"""
-            impl Default for {{packet.Name}} {
-                fn default() -> Self {
-                    Self {
-            """);
-        foreach (PacketField field in packet.Fields)
-        {
-            string value = IsLongArray(field) ? $"[0; {field.Type.MinimumSize}]" : "Default::default()";
-            _ = code.AppendLine($"            {RustNaming.Field(field.Name)}: {value},");
-        }
-        _ = code.AppendLine("""
-                    }
-                }
-            }
-
-            """);
-    }
+    private static bool OwnsMemory(WireType type) => type is WireType.Prefixed || type.Parts.Any(OwnsMemory);
 
     private static void WriteCodec(CodeBuilder code, PacketSchema packet)
     {
@@ -90,34 +64,49 @@ internal static class RustModuleTemplate
                 /// Writes the packet to the start of `buf` and returns its size.
                 pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
                     let mut w = Writer { buf, offset: 0 };
-            """);
-        foreach (PacketField field in packet.Fields)
-        {
-            string name = $"self.{RustNaming.Field(field.Name)}";
-            _ = code.AppendLine(field.IsNullable
-                ? $$"""
-                            w.put(&[{{name}}.is_some() as u8])?;
-                            if let Some(value) = &{{name}} {
-                                {{RustTypeMapper.WriteReferenced(field.Type, "value")}}?;
-                            }
-                    """
-                : $"        {RustTypeMapper.Write(field.Type, name)}?;");
-        }
-
-        _ = code.AppendLine("""
+                    self.write(&mut w)?;
                     Ok(w.offset)
                 }
 
                 /// Reads a packet from the start of `buf`.
                 pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-                    let mut r = Reader { buf };
+                    Self::read(&mut Reader { buf })
+                }
+
+            """);
+        WriteFunctions(code, packet.Fields);
+    }
+
+    /// <summary>Writes the functions <c>write</c> and <c>read</c>, and the end of the impl block.</summary>
+    private static void WriteFunctions(CodeBuilder code, IReadOnlyList<WireField> fields)
+    {
+        _ = code.AppendLine("    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {");
+        foreach (WireField field in fields)
+        {
+            _ = code.AppendLine(field.Type is WireType.Padding padding
+                ? $"        w.put(&[0; {padding.Size}])?;"
+                : $"        {RustTypeMapper.Write(field.Type, $"self.{RustNaming.Field(field.Name)}")}?;");
+        }
+        _ = code.AppendLine("""
+                    Ok(())
+                }
+
+                fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
                     Ok(Self {
             """);
-        foreach (PacketField field in packet.Fields)
+
+        // The values of a struct expression are evaluated in the order they are written.
+        for (int i = 0; i < fields.Count; i++)
         {
-            string read = RustTypeMapper.Read(field.Type);
-            string value = field.IsNullable ? $"if r.flag()? {{ Some({read}) }} else {{ None }}" : read;
-            _ = code.AppendLine($"            {RustNaming.Field(field.Name)}: {value},");
+            if (fields[i].IsPadding)
+            {
+                continue;
+            }
+            string read = RustTypeMapper.Read(fields[i].Type);
+            string value = fields.ElementAtOrDefault(i + 1)?.Type is WireType.Padding padding
+                ? $"{{ let value = {read}; r.slice({padding.Size})?; value }}"
+                : read;
+            _ = code.AppendLine($"            {RustNaming.Field(fields[i].Name)}: {value},");
         }
         _ = code.AppendLine("""
                     })

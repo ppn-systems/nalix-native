@@ -61,6 +61,15 @@ impl Writer<'_> {
         self.length(items.len())?;
         items.iter().try_for_each(|item| write(self, item))
     }
+
+    fn optional<T>(
+        &mut self,
+        value: &Option<T>,
+        write: impl Fn(&mut Self, &T) -> Result<(), PacketError>,
+    ) -> Result<(), PacketError> {
+        self.put(&[value.is_some() as u8])?;
+        value.as_ref().map_or(Ok(()), |value| write(self, value))
+    }
 }
 
 struct Reader<'a> {
@@ -83,11 +92,14 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    /// Reads the marker in front of a nullable value.
-    fn flag(&mut self) -> Result<bool, PacketError> {
+    /// Reads a value behind a marker that tells whether there is one.
+    fn optional<T>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<T, PacketError>,
+    ) -> Result<Option<T>, PacketError> {
         match self.take()? {
-            [0u8] => Ok(false),
-            [1] => Ok(true),
+            [0u8] => Ok(None),
+            [1] => read(self).map(Some),
             _ => Err(PacketError::Malformed),
         }
     }
@@ -130,7 +142,6 @@ impl<'a> Reader<'a> {
 }
 
 /// Header at the start of every packet.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PacketHeader {
     pub opcode: u16,
@@ -154,18 +165,20 @@ impl PacketHeader {
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let [op0, op1, flags, priority, seq0, seq1] = Reader { buf }.take()?;
-        Ok(Self {
+        Ok(Self::from_bytes(Reader { buf }.take()?))
+    }
+
+    pub fn from_bytes([op0, op1, flags, priority, seq0, seq1]: [u8; 6]) -> Self {
+        Self {
             opcode: u16::from_le_bytes([op0, op1]),
             flags,
             priority,
             sequence_id: u16::from_le_bytes([seq0, seq1]),
-        })
+        }
     }
 }
 
 /// ChatMessage: at least 22 bytes, opcode 0x1003.
-#[repr(C)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatMessage {
     pub header: PacketHeader,
@@ -182,18 +195,26 @@ impl ChatMessage {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.bytes(self.sender.as_bytes())?;
-        w.bytes(self.text.as_bytes())?;
-        w.put(&self.sent_at.to_le_bytes())?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.bytes(self.sender.as_bytes())?;
+        w.bytes(self.text.as_bytes())?;
+        w.put(&self.sent_at.to_le_bytes())?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             sender: r.text()?,
             text: r.text()?,
             sent_at: i64::from_le_bytes(r.take()?),
@@ -202,7 +223,6 @@ impl ChatMessage {
 }
 
 /// HistoryItem: at least 27 bytes, opcode 0x1005.
-#[repr(C)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HistoryItem {
     pub header: PacketHeader,
@@ -221,20 +241,28 @@ impl HistoryItem {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
+        self.write(&mut w)?;
+        Ok(w.offset)
+    }
+
+    /// Reads a packet from the start of `buf`.
+    pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
         w.put(&self.header.to_bytes())?;
         w.bytes(self.sender.as_bytes())?;
         w.bytes(self.text.as_bytes())?;
         w.put(&self.sent_at.to_le_bytes())?;
         w.sequence(&self.tags, |w, item| w.bytes(item.as_bytes()))?;
         w.put(&[self.is_end_of_stream as u8])?;
-        Ok(w.offset)
+        Ok(())
     }
 
-    /// Reads a packet from the start of `buf`.
-    pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             sender: r.text()?,
             text: r.text()?,
             sent_at: i64::from_le_bytes(r.take()?),
@@ -245,7 +273,6 @@ impl HistoryItem {
 }
 
 /// HistoryQuery: at least 11 bytes, opcode 0x1004.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HistoryQuery {
     pub header: PacketHeader,
@@ -261,28 +288,32 @@ impl HistoryQuery {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.put(&self.limit.to_le_bytes())?;
-        w.put(&[self.before.is_some() as u8])?;
-        if let Some(value) = &self.before {
-            w.put(&value.to_le_bytes())?;
-        }
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.put(&self.limit.to_le_bytes())?;
+        w.optional(&self.before, |w, value| w.put(&value.to_le_bytes()))?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             limit: i32::from_le_bytes(r.take()?),
-            before: if r.flag()? { Some(i64::from_le_bytes(r.take()?)) } else { None },
+            before: r.optional(|r| Ok(i64::from_le_bytes(r.take()?)))?,
         })
     }
 }
 
 /// LoginReply: 23 bytes, opcode 0x1002.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LoginReply {
     pub header: PacketHeader,
@@ -298,17 +329,25 @@ impl LoginReply {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.put(&[self.accepted as u8])?;
-        w.put(&self.user_id)?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.put(&[self.accepted as u8])?;
+        w.put(&self.user_id)?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             accepted: r.take::<1>()? != [0],
             user_id: r.take()?,
         })
@@ -316,7 +355,6 @@ impl LoginReply {
 }
 
 /// LoginRequest: at least 14 bytes, opcode 0x1001.
-#[repr(C)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoginRequest {
     pub header: PacketHeader,
@@ -332,17 +370,25 @@ impl LoginRequest {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.bytes(self.user.as_bytes())?;
-        w.bytes(self.password.as_bytes())?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.bytes(self.user.as_bytes())?;
+        w.bytes(self.password.as_bytes())?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             user: r.text()?,
             password: r.text()?,
         })
@@ -350,7 +396,6 @@ impl LoginRequest {
 }
 
 /// SensorReading: 16 bytes, opcode 0x1006.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SensorReading {
     pub header: PacketHeader,
@@ -367,18 +412,26 @@ impl SensorReading {
     /// Writes the packet to the start of `buf` and returns its size.
     pub fn encode(&self, buf: &mut [u8]) -> Result<usize, PacketError> {
         let mut w = Writer { buf, offset: 0 };
-        w.put(&self.header.to_bytes())?;
-        w.put(&self.device_id.to_le_bytes())?;
-        w.put(&self.temperature.to_le_bytes())?;
-        w.put(&self.battery_millivolts.to_le_bytes())?;
+        self.write(&mut w)?;
         Ok(w.offset)
     }
 
     /// Reads a packet from the start of `buf`.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        let mut r = Reader { buf };
+        Self::read(&mut Reader { buf })
+    }
+
+    fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
+        w.put(&self.header.to_bytes())?;
+        w.put(&self.device_id.to_le_bytes())?;
+        w.put(&self.temperature.to_le_bytes())?;
+        w.put(&self.battery_millivolts.to_le_bytes())?;
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
-            header: PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?,
+            header: PacketHeader::from_bytes(r.take()?),
             device_id: u32::from_le_bytes(r.take()?),
             temperature: f32::from_le_bytes(r.take()?),
             battery_millivolts: u16::from_le_bytes(r.take()?),

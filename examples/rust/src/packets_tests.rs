@@ -13,12 +13,12 @@ fn chat_message_round_trip() {
         sent_at: i64::MAX - 4,
     };
 
-    let mut buf = [0u8; ChatMessage::MIN_SIZE + 640];
+    let mut buf = vec![0u8; ChatMessage::MIN_SIZE + 65536];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= ChatMessage::MIN_SIZE);
     assert_eq!(ChatMessage::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(ChatMessage::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -36,12 +36,12 @@ fn history_item_round_trip() {
         is_end_of_stream: true,
     };
 
-    let mut buf = [0u8; HistoryItem::MIN_SIZE + 960];
+    let mut buf = vec![0u8; HistoryItem::MIN_SIZE + 65536];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= HistoryItem::MIN_SIZE);
     assert_eq!(HistoryItem::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(HistoryItem::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -56,12 +56,12 @@ fn history_query_round_trip() {
         before: Some(i64::MAX - 3),
     };
 
-    let mut buf = [0u8; HistoryQuery::MIN_SIZE + 480];
+    let mut buf = vec![0u8; HistoryQuery::MIN_SIZE + 65536];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= HistoryQuery::MIN_SIZE);
     assert_eq!(HistoryQuery::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(HistoryQuery::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -76,12 +76,12 @@ fn login_reply_round_trip() {
         user_id: [0x03; 16],
     };
 
-    let mut buf = [0u8; LoginReply::MIN_SIZE];
+    let mut buf = vec![0u8; LoginReply::MIN_SIZE];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, LoginReply::MIN_SIZE);
     assert_eq!(LoginReply::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(LoginReply::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -96,12 +96,12 @@ fn login_request_round_trip() {
         password: ['h', '\u{e9}'].iter().collect(),
     };
 
-    let mut buf = [0u8; LoginRequest::MIN_SIZE + 480];
+    let mut buf = vec![0u8; LoginRequest::MIN_SIZE + 65536];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= LoginRequest::MIN_SIZE);
     assert_eq!(LoginRequest::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(LoginRequest::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -117,12 +117,12 @@ fn sensor_reading_round_trip() {
         battery_millivolts: u16::MAX - 4,
     };
 
-    let mut buf = [0u8; SensorReading::MIN_SIZE];
+    let mut buf = vec![0u8; SensorReading::MIN_SIZE];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, SensorReading::MIN_SIZE);
     assert_eq!(SensorReading::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(SensorReading::decode(&buf[..size]), Err(PacketError::BufferTooSmall));

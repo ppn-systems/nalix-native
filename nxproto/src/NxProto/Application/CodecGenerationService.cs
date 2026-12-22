@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using NxProto.Domain;
 using NxProto.Domain.Contracts;
 using NxProto.Domain.Schemas;
 
@@ -32,6 +33,10 @@ public sealed class CodecGenerationService(
 
         List<PacketSchema> packets = PacketSchemaFactory.Create(
             await reader.ReadAsync(contractsPath, cancellationToken).ConfigureAwait(false));
+        if (packets.Count == 0)
+        {
+            throw new InvalidContractException([$"'{contractsPath}' has no class with [Packet]"]);
+        }
         (CodecTarget Target, string Language, IReadOnlyList<GeneratedFile> Files)[] results =
             [.. jobs.Select(j => (j.Target, j.Generator.Language, j.Generator.Generate(packets)))];
 

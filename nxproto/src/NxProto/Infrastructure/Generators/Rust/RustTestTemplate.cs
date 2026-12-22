@@ -11,8 +11,8 @@ namespace NxProto.Infrastructure.Generators.Rust;
 /// </summary>
 internal static class RustTestTemplate
 {
-    /// <summary>More than the sample of any field takes beyond its minimum.</summary>
-    private const int SampleRoom = 160;
+    /// <summary>More than the samples of any packet take beyond its minimum size.</summary>
+    private const int SampleRoom = 1 << 16;
 
     public static string Render(IReadOnlyList<PacketSchema> packets)
     {
@@ -42,21 +42,20 @@ internal static class RustTestTemplate
             """);
         for (int i = 0; i < packet.Fields.Count; i++)
         {
-            PacketField field = packet.Fields[i];
-            string sample = Sample(field.Type, name, i + 1);
-            _ = code.AppendLine($"        {RustNaming.Field(field.Name)}: {(field.IsNullable ? $"Some({sample})" : sample)},");
+            WireField field = packet.Fields[i];
+            _ = code.AppendLine($"        {RustNaming.Field(field.Name)}: {Sample(field.Type, name, i + 1)},");
         }
 
-        int room = packet.IsVariable ? packet.Fields.Count * SampleRoom : 0;
+        int room = packet.IsVariable ? SampleRoom : 0;
         _ = code.AppendLine($$"""
                 };
 
-                let mut buf = [0u8; {{name}}::MIN_SIZE{{(room > 0 ? $" + {room}" : "")}}];
+                let mut buf = vec![0u8; {{name}}::MIN_SIZE{{(room > 0 ? $" + {room}" : "")}}];
                 let written = pkt.encode(&mut buf).expect("encode failed");
                 {{(room > 0 ? $"assert!(written >= {name}::MIN_SIZE);" : $"assert_eq!(written, {name}::MIN_SIZE);")}}
                 assert_eq!({{name}}::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-                let mut scratch = buf;
+                let mut scratch = vec![0u8; written];
                 for size in 0..written {
                     assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
                     assert_eq!({{name}}::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -77,6 +76,10 @@ internal static class RustTestTemplate
         WireType.Binary => "[b'h', 0xC3, 0xA9].to_vec()",
         WireType.Sequence sequence =>
             $"[{Sample(sequence.Element, packet, seed)}, {Sample(sequence.Element, packet, seed + 1)}].to_vec()",
+        WireType.Map map => $"[({Sample(map.Key, packet, seed)}, {Sample(map.Value, packet, seed + 1)})].to_vec()",
+        WireType.Nullable nullable => $"Some({Sample(nullable.Value, packet, seed)})",
+        WireType.Composite composite => $"{composite.Name} {{ {string.Join(", ", composite.Fields.Where(f => !f.IsPadding)
+            .Select((f, i) => $"{RustNaming.Field(f.Name)}: {Sample(f.Type, packet, seed + i)}"))} }}",
         _ => throw new NotSupportedException($"No sample for '{type}'.")
     };
 }

@@ -11,8 +11,6 @@ namespace NxProto.Domain.Contracts;
 /// </summary>
 public static class PacketSchemaFactory
 {
-    private const string Nullable = "System.Nullable";
-
     /// <summary>Returns the schema of every contract.</summary>
     /// <exception cref="InvalidContractException">Some contracts cannot be generated; it names all of them.</exception>
     public static List<PacketSchema> Create(IEnumerable<PacketContract> contracts)
@@ -24,34 +22,35 @@ public static class PacketSchemaFactory
         foreach (PacketContract contract in contracts)
         {
             int known = problems.Count;
-            List<PacketField> fields = CreateFields(contract, problems);
+            List<WireField> fields = CreateFields(contract, problems);
             if (problems.Count == known)
             {
                 schemas.Add(new PacketSchema(contract.Name, contract.Opcode, fields));
             }
         }
 
+        problems.AddRange(FindSharedNames(schemas));
         return problems.Count == 0 ? schemas : throw new InvalidContractException(problems);
     }
 
-    private static List<PacketField> CreateFields(PacketContract contract, List<string> problems)
+    private static List<WireField> CreateFields(PacketContract contract, List<string> problems)
     {
         // Header and payload members are numbered separately.
         foreach (IGrouping<(bool, int Order), ContractMember> shared in contract.Members
+            .Where(m => m.Order != ContractMember.Unordered)
             .GroupBy(m => (m.IsHeader, m.Order)).Where(g => g.Count() > 1))
         {
             string names = string.Join(" and ", shared.Select(m => $"'{m.Name}'"));
             problems.Add($"{contract.FullName}: {names} share order {shared.Key.Order}");
         }
 
-        List<PacketField> fields = [];
+        List<WireField> fields = contract.Members.Any(m => WireTypeMapper.Map(m) is WireType.Header) ? [] : [WireField.Header];
         foreach (ContractMember member in contract.Members.OrderBy(m => m.IsHeader ? 0 : 1).ThenBy(m => m.Order))
         {
-            bool isNullable = member.Type.FullName == Nullable;
-            string name = ToPascalCase(member.Name);
-            if (WireTypeMapper.Map(isNullable ? member.Type.Arguments[0] : member.Type) is not { } type)
+            string name = TypeNames.Member(member.Name);
+            if (WireTypeMapper.Map(member) is not { } type)
             {
-                problems.Add($"{contract.FullName}.{member.Name}: type '{member.Type}' has no wire format");
+                problems.Add($"{contract.FullName}.{member.Name}: {Explain(member)}");
             }
             else if (fields.Exists(f => f.Name == name))
             {
@@ -59,20 +58,28 @@ public static class PacketSchemaFactory
             }
             else
             {
-                fields.Add(new PacketField(name, type, isNullable));
+                fields.Add(new WireField(name, type));
             }
         }
 
-        if (!fields.Exists(f => f.IsHeader))
-        {
-            fields.Insert(0, PacketField.Header);
-        }
         return fields;
     }
 
-    private static string ToPascalCase(string name)
+    private static string Explain(ContractMember member)
     {
-        string trimmed = name.TrimStart('_');
-        return trimmed.Length == 0 ? name : char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
+        ContractType type = member.Type;
+        ContractType culprit = WireTypeMapper.FindUnsupported(member);
+        string cause = culprit.Equals(type) ? "" : $" because of '{culprit}'";
+        string advice = culprit.FullName == ContractType.Tuple || culprit.Memory.Count > 0
+            ? ". Nalix copies it from memory, so its layout is up to .NET: use a type with [GenerateFormatter] instead"
+            : "";
+        return $"type '{type}' has no wire format{cause}{advice}";
     }
+
+    // All structures of the generated code live in one place, whatever namespace they come from.
+    private static IEnumerable<string> FindSharedNames(List<PacketSchema> schemas)
+        => schemas.Select(s => s.Name)
+            .Concat(PacketSchema.TypesIn(schemas).OfType<WireType.Composite>().Select(s => s.Name))
+            .GroupBy(name => name, StringComparer.Ordinal).Where(g => g.Count() > 1)
+            .Select(g => $"Several types are named '{g.Key}'");
 }

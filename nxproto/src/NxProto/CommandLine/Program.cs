@@ -53,11 +53,7 @@ public static class Program
             return WrongUsage;
         }
 
-        IContractReader[] readers =
-        [
-            new ProjectContractReader(message => errors.WriteLine($"warning: {message}")),
-            new AssemblyContractReader()
-        ];
+        IContractReader[] readers = [new ProjectContractReader(), new AssemblyContractReader()];
         try
         {
             GenerationReport report = await new CodecGenerationService(readers, generators, new DiskFileStore())

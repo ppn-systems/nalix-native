@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using NxProto.Domain.Wire;
+
 namespace NxProto.Domain.Schemas;
 
 /// <summary>
@@ -10,7 +12,7 @@ public sealed record PacketSchema
 {
     /// <summary>Creates a schema.</summary>
     /// <exception cref="ArgumentException">The name is empty, or two fields share a name.</exception>
-    public PacketSchema(string name, ushort opcode, IReadOnlyList<PacketField> fields)
+    public PacketSchema(string name, ushort opcode, IReadOnlyList<WireField> fields)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(fields);
@@ -31,11 +33,38 @@ public sealed record PacketSchema
     public ushort Opcode { get; }
 
     /// <summary>Fields in wire order, header included.</summary>
-    public IReadOnlyList<PacketField> Fields { get; }
+    public IReadOnlyList<WireField> Fields { get; }
 
     /// <summary>Smallest size of the packet in bytes; its only size when it has no variable fields.</summary>
-    public int MinimumSize => this.Fields.Sum(f => f.MinimumSize);
+    public int MinimumSize => this.Fields.Sum(f => f.Type.MinimumSize);
 
     /// <summary>Whether packets differ in size.</summary>
-    public bool IsVariable => this.Fields.Any(f => f.IsVariable);
+    public bool IsVariable => this.Fields.Any(f => f.Type.IsVariable);
+
+    /// <summary>
+    /// Returns every type that occurs in <paramref name="packets"/> once, and those a type is made of before that type.
+    /// </summary>
+    public static List<WireType> TypesIn(IEnumerable<PacketSchema> packets)
+    {
+        ArgumentNullException.ThrowIfNull(packets);
+        List<WireType> types = [];
+        HashSet<WireType> seen = [];
+        foreach (WireField field in packets.SelectMany(p => p.Fields))
+        {
+            Visit(field.Type);
+        }
+        return types;
+
+        void Visit(WireType type)
+        {
+            if (seen.Add(type))
+            {
+                foreach (WireType part in type.Parts)
+                {
+                    Visit(part);
+                }
+                types.Add(type);
+            }
+        }
+    }
 }

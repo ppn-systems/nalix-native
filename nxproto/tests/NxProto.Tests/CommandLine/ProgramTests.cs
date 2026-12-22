@@ -19,7 +19,7 @@ public sealed class ProgramTests : IDisposable
         (int code, string output, string errors) = await RunAsync(typeof(AllTypes).Assembly.Location, "--ts", _directory);
 
         Assert.Equal((0, ""), (code, errors));
-        Assert.Contains("Packets: 1", output, StringComparison.Ordinal);
+        Assert.Contains("Packets: 5", output, StringComparison.Ordinal);
         Assert.Contains("src/packets.ts", output, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(_directory, "src", "packets.ts")));
     }
@@ -44,6 +44,20 @@ public sealed class ProgramTests : IDisposable
 
         Assert.Equal((expected, ""), (code, output));
         Assert.Contains(message, errors, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_WritesDetailsOnlyWhenAsked()
+    {
+        string[] args = [Path.Combine(_directory, "Missing.csproj"), "--c", _directory];
+
+        (int code, _, string errors) = await RunAsync(args);
+        (int verboseCode, _, string details) = await RunAsync([.. args, "--verbose"]);
+
+        Assert.Equal((1, 1), (code, verboseCode));
+        Assert.Equal($"error: Could not find file '{args[0]}'.{Environment.NewLine}", errors);
+        Assert.Contains("   at ", details, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
     }
 
     private static async Task<(int Code, string Output, string Errors)> RunAsync(params string[] args)

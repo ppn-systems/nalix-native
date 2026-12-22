@@ -28,7 +28,7 @@ UDP is not supported.
 | :--- | :--- |
 | Native client | Rust 1.85 |
 | TypeScript client | An ES2022 runtime with `WebSocket` |
-| NxProto | The .NET 10 SDK. The released binaries bring the runtime along, but still need the SDK to read a `.csproj`. |
+| NxProto | The released programs are native code for Windows x64, and Linux and macOS on x64 and ARM64. The .NET 10 SDK has to be installed for them to read contracts. |
 | Generated C | C99, or C++ |
 | Generated Rust | Rust 1.81, without `std` too; `alloc` only for packets of variable size |
 | Generated TypeScript | ES2020 |

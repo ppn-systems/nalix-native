@@ -14,8 +14,4 @@
 		<ProjectReference Include="..\NxProto.Tests.Contracts\NxProto.Tests.Contracts.csproj" />
 	</ItemGroup>
 
-	<ItemGroup>
-		<Content Include="Conformance\Drivers\*" CopyToOutputDirectory="PreserveNewest" />
-	</ItemGroup>
-
 </Project>

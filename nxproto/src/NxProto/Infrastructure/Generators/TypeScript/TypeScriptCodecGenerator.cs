@@ -21,6 +21,7 @@ public sealed class TypeScriptCodecGenerator : ICodecGenerator
     public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
     {
         ArgumentNullException.ThrowIfNull(packets);
+        GeneratedNames.Check(packets, TypeScriptTypeMapper.Types, name => name, TypeScriptTypeMapper.Property);
         return
         [
             new GeneratedFile("src/packets.ts", TypeScriptModuleTemplate.Render(packets)),

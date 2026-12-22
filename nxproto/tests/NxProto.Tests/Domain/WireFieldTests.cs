@@ -7,12 +7,12 @@ using Xunit;
 
 namespace NxProto.Tests.Domain;
 
-public sealed class PacketFieldTests
+public sealed class WireFieldTests
 {
     [Fact]
     public void Fields_WithTheSameContent_AreEqual()
     {
-        static PacketField Field(string name) => new(name, new WireType.Sequence(new WireType.Text()));
+        static WireField Field(string name) => new(name, new WireType.Sequence(new WireType.Text()));
 
         Assert.Equal(Field("Tags"), Field("Tags"));
         Assert.NotEqual(Field("Tags"), Field("Names"));
@@ -21,8 +21,8 @@ public sealed class PacketFieldTests
     [Fact]
     public void Header_TakesSixBytes()
     {
-        Assert.True(PacketField.Header.IsHeader);
-        Assert.False(PacketField.Header.IsVariable);
-        Assert.Equal(6, PacketField.Header.MinimumSize);
+        Assert.True(WireField.Header.IsHeader);
+        Assert.False(WireField.Header.Type.IsVariable);
+        Assert.Equal(6, WireField.Header.Type.MinimumSize);
     }
 }

@@ -21,6 +21,7 @@ public sealed class RustCodecGenerator : ICodecGenerator
     public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
     {
         ArgumentNullException.ThrowIfNull(packets);
+        GeneratedNames.Check(packets, RustNaming.Types, name => name, RustNaming.Field);
         return
         [
             new GeneratedFile("src/packets.rs", RustModuleTemplate.Render(packets)),

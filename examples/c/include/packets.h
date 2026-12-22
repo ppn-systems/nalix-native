@@ -10,12 +10,6 @@
 
 typedef struct { uint8_t data[16]; } Guid;
 
-// UTF-8 text without a terminating zero. A length of -1 stands for null.
-typedef struct { int32_t length; uint8_t* data; } Text;
-
-// Arrays. A count of -1 stands for null.
-typedef struct { int32_t count; Text* data; } TextArray;
-
 // Header at the start of every packet
 #define PACKET_HEADER_SIZE 6
 
@@ -26,13 +20,19 @@ typedef struct {
     uint16_t sequence_id;
 } PacketHeader;
 
+// Text is UTF-8 without a terminating zero.
+// A length or count of -1 stands for null.
+typedef struct { int32_t length; uint8_t* data; } Text;
+typedef struct { int32_t count; Text* data; } TextArray;
+typedef struct { bool has_value; int64_t value; } OptionalInt64;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // Release what a value owns and reset it.
-void text_free(Text* text);
-void text_array_free(TextArray* array);
+void text_free(Text* value);
+void text_array_free(TextArray* value);
 
 // Structs have the natural layout of the platform, not the one on the wire: always go through these functions.
 // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
@@ -84,8 +84,7 @@ void history_item_free(HistoryItem* pkt);
 typedef struct {
     PacketHeader header;
     int32_t limit;
-    bool has_before;
-    int64_t before;
+    OptionalInt64 before;
 } HistoryQuery;
 
 void history_query_init(HistoryQuery* pkt);

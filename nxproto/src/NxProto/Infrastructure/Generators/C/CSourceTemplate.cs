@@ -14,7 +14,7 @@ internal static class CSourceTemplate
     public static string Render(IReadOnlyList<PacketSchema> packets)
     {
         CodeBuilder code = new();
-        CRuntimeTemplate.Write(code, packets.SelectMany(p => p.Fields));
+        CRuntimeTemplate.Write(code, PacketSchema.TypesIn(packets));
 
         foreach (PacketSchema packet in packets)
         {
@@ -44,7 +44,7 @@ internal static class CSourceTemplate
 
     private static void WriteFree(CodeBuilder code, PacketSchema packet)
     {
-        PacketField[] owners = [.. packet.Fields.Where(f => CTypeMapper.OwnsMemory(f.Type))];
+        WireField[] owners = [.. packet.Fields.Where(f => CTypeMapper.OwnsMemory(f.Type))];
         if (owners.Length == 0)
         {
             return;
@@ -55,7 +55,7 @@ internal static class CSourceTemplate
             {
                 if (!pkt) return;
             """);
-        foreach (PacketField field in owners)
+        foreach (WireField field in owners)
         {
             _ = code.AppendLine($"    {CTypeMapper.FreeFunction(field.Type)}(&pkt->{CNaming.Field(field.Name)});");
         }
@@ -70,12 +70,9 @@ internal static class CSourceTemplate
                 if (!pkt || !buf) return 0;
                 NxWriter w = { buf, buf_size, 0, true };
             """);
-        foreach (PacketField field in packet.Fields)
+        foreach (WireField field in packet.Fields)
         {
-            string write = $"nx_write_{CTypeMapper.Of(field.Type).Id}(&w, pkt->{CNaming.Field(field.Name)});";
-            _ = code.AppendLine(field.IsNullable
-                ? $"    nx_put_le(&w, pkt->{CNaming.Presence(field.Name)} ? 1 : 0, 1);\n    if (pkt->{CNaming.Presence(field.Name)}) {write}"
-                : $"    {write}");
+            _ = code.AppendLine($"    nx_write_{CTypeMapper.Of(field.Type).Id}(&w, pkt->{CNaming.Field(field.Name)});");
         }
         _ = code.AppendLine("""
                 return w.ok ? w.used : 0;
@@ -94,12 +91,9 @@ internal static class CSourceTemplate
                 memset(pkt, 0, sizeof(*pkt));
                 NxReader r = { buf, buf_size, 0, true };
             """);
-        foreach (PacketField field in packet.Fields)
+        foreach (WireField field in packet.Fields)
         {
-            string read = $"pkt->{CNaming.Field(field.Name)} = nx_read_{CTypeMapper.Of(field.Type).Id}(&r);";
-            _ = code.AppendLine(field.IsNullable
-                ? $"    pkt->{CNaming.Presence(field.Name)} = nx_get_flag(&r);\n    if (pkt->{CNaming.Presence(field.Name)}) {read}"
-                : $"    {read}");
+            _ = code.AppendLine($"    pkt->{CNaming.Field(field.Name)} = nx_read_{CTypeMapper.Of(field.Type).Id}(&r);");
         }
         _ = code.AppendLine("    if (!r.ok) {");
         if (packet.Fields.Any(f => CTypeMapper.OwnsMemory(f.Type)))
@@ -123,12 +117,10 @@ internal static class CSourceTemplate
             {
                 if (!a || !b) return false;
             """);
-        foreach (PacketField field in packet.Fields)
+        foreach (WireField field in packet.Fields)
         {
-            string differ = $"!nx_equal_{CTypeMapper.Of(field.Type).Id}(a->{CNaming.Field(field.Name)}, b->{CNaming.Field(field.Name)})";
-            _ = code.AppendLine(field.IsNullable
-                ? $"    if (a->{CNaming.Presence(field.Name)} != b->{CNaming.Presence(field.Name)}) return false;\n    if (a->{CNaming.Presence(field.Name)} && {differ}) return false;"
-                : $"    if ({differ}) return false;");
+            string name = CNaming.Field(field.Name);
+            _ = code.AppendLine($"    if (!nx_equal_{CTypeMapper.Of(field.Type).Id}(a->{name}, b->{name})) return false;");
         }
         _ = code.AppendLine("""
                 return true;

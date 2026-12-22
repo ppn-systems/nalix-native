@@ -12,12 +12,12 @@ fn count_packet_round_trip() {
         is_end_of_stream: true,
     };
 
-    let mut buf = [0u8; CountPacket::MIN_SIZE];
+    let mut buf = vec![0u8; CountPacket::MIN_SIZE];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, CountPacket::MIN_SIZE);
     assert_eq!(CountPacket::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(CountPacket::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
@@ -31,12 +31,12 @@ fn echo_packet_round_trip() {
         data: [b'h', 0xC3, 0xA9].to_vec(),
     };
 
-    let mut buf = [0u8; EchoPacket::MIN_SIZE + 320];
+    let mut buf = vec![0u8; EchoPacket::MIN_SIZE + 65536];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= EchoPacket::MIN_SIZE);
     assert_eq!(EchoPacket::decode(&buf[..written]).as_ref(), Ok(&pkt));
 
-    let mut scratch = buf;
+    let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(EchoPacket::decode(&buf[..size]), Err(PacketError::BufferTooSmall));

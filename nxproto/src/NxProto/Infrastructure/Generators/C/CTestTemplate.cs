@@ -11,8 +11,8 @@ namespace NxProto.Infrastructure.Generators.C;
 /// </summary>
 internal static class CTestTemplate
 {
-    /// <summary>More than the sample of any field takes beyond its minimum.</summary>
-    private const int SampleRoom = 160;
+    /// <summary>More than the samples of any packet take beyond its minimum size.</summary>
+    private const int SampleRoom = 1 << 16;
 
     public static string Render(IReadOnlyList<PacketSchema> packets)
     {
@@ -58,19 +58,23 @@ internal static class CTestTemplate
                 {{name}} pkt;
                 {{function}}_init(&pkt);
             """);
+        int arrays = 0;
         for (int i = 0; i < packet.Fields.Count; i++)
         {
-            PacketField field = packet.Fields[i];
+            WireField field = packet.Fields[i];
             if (field.IsHeader)
             {
                 _ = code.AppendLine($"    pkt.{CNaming.Field(field.Name)}.sequence_id = 0x1234;");
                 continue;
             }
 
-            _ = code.AppendLine($"    {(field.IsNullable ? $"pkt.{CNaming.Presence(field.Name)} = true; " : "")}{Sample(field, i)}");
+            foreach (string line in Sample(field.Type, $"pkt.{CNaming.Field(field.Name)}", $"0x{i + 1:X2}", ref arrays))
+            {
+                _ = code.AppendLine($"    {line}");
+            }
         }
 
-        int room = packet.IsVariable ? packet.Fields.Count * SampleRoom : 0;
+        int room = packet.IsVariable ? SampleRoom : 0;
         _ = code.AppendLine($$"""
 
                 static uint8_t buf[{{size}} + {{room}}];
@@ -97,30 +101,42 @@ internal static class CTestTemplate
             """);
     }
 
-    private static string Sample(PacketField field, int index)
+    /// <summary>Returns statements that give <paramref name="target"/> a value.</summary>
+    private static List<string> Sample(WireType type, string target, string fill, ref int arrays)
     {
-        string target = $"pkt.{CNaming.Field(field.Name)}";
-        string fill = $"0x{index + 1:X2}";
-        return field.Type switch
+        string array = $"a{arrays++}";
+        List<string> lines = [];
+        switch (type)
         {
-            WireType.Binary =>
-                $"static uint8_t s{index}[] = {{ 0, 0xFF }}; {target}.count = 2; {target}.data = s{index};",
-            WireType.Text =>
-                $"static uint8_t s{index}[] = {{ 'h', 0xC3, 0xA9 }}; {target}.length = 3; {target}.data = s{index};",
-            WireType.Sequence { Element: WireType.Text } =>
-                $"static uint8_t s{index}[] = {{ 'h', 'i' }}; static Text a{index}[] = {{ {{ 2, s{index} }}, {{ 0, NULL }}, {{ -1, NULL }} }}; "
-                + $"{target}.count = 3; {target}.data = a{index};",
-            WireType.Sequence { Element: var element } =>
-                $"static {CTypeMapper.Of(element).Name} a{index}[2]; {SampleValue(element, $"a{index}[0]", fill)} {target}.count = 2; {target}.data = a{index};",
-            _ => SampleValue(field.Type, target, fill)
-        };
+            case WireType.Binary:
+                return [$"static uint8_t {array}[] = {{ 0, 0xFF }}; {target}.count = 2; {target}.data = {array};"];
+            case WireType.Text:
+                return [$"static uint8_t {array}[] = {{ 'h', 0xC3, 0xA9 }}; {target}.length = 3; {target}.data = {array};"];
+            case WireType.Sequence sequence:
+                lines.Add($"static {CTypeMapper.Of(sequence.Element).Name} {array}[2]; {target}.count = 2; {target}.data = {array};");
+                lines.AddRange(Sample(sequence.Element, $"{array}[0]", fill, ref arrays));
+                return lines;
+            case WireType.Map map:
+                lines.Add($"static {CTypeMapper.EntryName(map)} {array}[2]; {target}.count = 2; {target}.data = {array};");
+                lines.AddRange(Sample(map.Key, $"{array}[0].key", fill, ref arrays));
+                lines.AddRange(Sample(map.Value, $"{array}[0].value", fill, ref arrays));
+                return lines;
+            case WireType.Nullable nullable:
+                lines.Add($"{target}.has_value = true;");
+                lines.AddRange(Sample(nullable.Value, $"{target}.value", fill, ref arrays));
+                return lines;
+            case WireType.Composite composite:
+                foreach (WireField field in composite.Fields.Where(f => !f.IsPadding))
+                {
+                    lines.AddRange(Sample(field.Type, $"{target}.{CNaming.Field(field.Name)}", fill, ref arrays));
+                }
+                return lines;
+            case WireType.Scalar { Kind: ScalarKind.Bool }:
+                return [$"{target} = 1;"];
+            case WireType.Opaque { Kind: OpaqueKind.DateTimeOffset }:
+                return [$"{target}.date_time = 638000000000000000; {target}.offset_minutes = -{fill};"];
+            default:
+                return [$"memset(&{target}, {fill}, sizeof({target}));"];
+        }
     }
-
-    private static string SampleValue(WireType type, string target, string fill) => type switch
-    {
-        WireType.Scalar { Kind: ScalarKind.Bool } => $"{target} = 1;",
-        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } =>
-            $"{target}.date_time = 638000000000000000; {target}.offset_minutes = -{fill};",
-        _ => $"memset(&{target}, {fill}, sizeof({target}));"
-    };
 }

@@ -38,9 +38,8 @@ public abstract record WireType
         /// <inheritdoc/>
         public override int MinimumSize => this.Kind switch
         {
-            OpaqueKind.Bytes16 or OpaqueKind.Guid or OpaqueKind.Decimal or OpaqueKind.DateTimeOffset => 16,
+            OpaqueKind.Guid or OpaqueKind.Decimal or OpaqueKind.DateTimeOffset => 16,
             OpaqueKind.Bytes32 => 32,
-            OpaqueKind.Bytes64 => 64,
             _ => throw new InvalidOperationException($"Unknown opaque kind '{this.Kind}'.")
         };
     }
@@ -53,6 +52,40 @@ public abstract record WireType
 
         /// <inheritdoc/>
         public override int MinimumSize => Size;
+    }
+
+    /// <summary>Bytes between two values. They are written as zeros and skipped when read.</summary>
+    public sealed record Padding(int Size) : WireType
+    {
+        /// <inheritdoc/>
+        public override int MinimumSize => this.Size;
+    }
+
+    /// <summary>A presence byte, 0 or 1, and the value only after a 1.</summary>
+    public sealed record Nullable(WireType Value) : WireType
+    {
+        /// <inheritdoc/>
+        public override int MinimumSize => 1;
+
+        /// <inheritdoc/>
+        public override bool IsVariable => true;
+    }
+
+    /// <summary>Several values, one after the other. There is no marker for null.</summary>
+    public sealed record Composite(string Name, IReadOnlyList<WireField> Fields) : WireType
+    {
+        /// <inheritdoc/>
+        public override int MinimumSize => this.Fields.Sum(f => f.Type.MinimumSize);
+
+        /// <inheritdoc/>
+        public override bool IsVariable => this.Fields.Any(f => f.Type.IsVariable);
+
+        /// <inheritdoc/>
+        public bool Equals(Composite? other)
+            => other is not null && this.Name == other.Name && this.Fields.SequenceEqual(other.Fields);
+
+        /// <inheritdoc/>
+        public override int GetHashCode() => HashCode.Combine(this.Name, this.Fields.Count);
     }
 
     /// <summary>A type behind an int32 length or count, where -1 stands for null.</summary>
@@ -75,4 +108,21 @@ public abstract record WireType
 
     /// <summary>Count, then that many elements, each as it would travel on its own.</summary>
     public sealed record Sequence(WireType Element) : Prefixed;
+
+    /// <summary>Count, then that many pairs of a key and its value.</summary>
+    public sealed record Map(WireType Key, WireType Value) : Prefixed
+    {
+        /// <summary>Smallest number of bytes a pair takes.</summary>
+        public int EntrySize => this.Key.MinimumSize + this.Value.MinimumSize;
+    }
+
+    /// <summary>The types this one is directly made of.</summary>
+    public IEnumerable<WireType> Parts => this switch
+    {
+        Nullable nullable => [nullable.Value],
+        Composite composite => composite.Fields.Select(f => f.Type),
+        Sequence sequence => [sequence.Element],
+        Map map => [map.Key, map.Value],
+        _ => []
+    };
 }

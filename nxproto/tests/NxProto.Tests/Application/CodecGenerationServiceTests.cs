@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using NxProto.Application;
+using NxProto.Domain;
 using NxProto.Domain.Contracts;
 using NxProto.Domain.Schemas;
 using Xunit;
@@ -34,6 +35,16 @@ public sealed class CodecGenerationServiceTests
         Assert.Empty(_store.Written);
     }
 
+    [Fact]
+    public async Task ContractsWithoutPackets_AreAnError()
+    {
+        InvalidContractException error = await Assert.ThrowsAsync<InvalidContractException>(
+            () => Service(new Generator("a")).GenerateAsync("empty.contracts", [new("a", "")]));
+
+        Assert.Contains("'empty.contracts' has no class with [Packet]", error.Message, StringComparison.Ordinal);
+        Assert.Empty(_store.Written);
+    }
+
     private CodecGenerationService Service(params ICodecGenerator[] generators) => new([new Reader()], generators, _store);
 
     private sealed class Reader : IContractReader
@@ -41,7 +52,8 @@ public sealed class CodecGenerationServiceTests
         public bool CanRead(string path) => path.EndsWith(".contracts", StringComparison.Ordinal);
 
         public Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<PacketContract>>([new PacketContract("Hello", "App.Hello", 1, [])]);
+            => Task.FromResult<IReadOnlyList<PacketContract>>(
+                path.StartsWith("empty", StringComparison.Ordinal) ? [] : [new PacketContract("Hello", "App.Hello", 1, [])]);
     }
 
     private sealed class Generator(string id, bool fails = false) : ICodecGenerator

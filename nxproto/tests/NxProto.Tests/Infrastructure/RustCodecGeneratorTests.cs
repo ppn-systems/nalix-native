@@ -39,14 +39,4 @@ public sealed class RustCodecGeneratorTests
         Assert.Contains("extern crate alloc;", lists, StringComparison.Ordinal);
         Assert.Contains("    pub tags: Vec<String>,", lists, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void LongArrays_GetAHandWrittenDefault()
-    {
-        string module = Packets.Generate(_generator, "src/packets.rs",
-            Packets.Create("Signed", 1, ("Signature", new WireType.Opaque(OpaqueKind.Bytes64))));
-
-        Assert.Contains("impl Default for Signed {", module, StringComparison.Ordinal);
-        Assert.Contains("signature: [0; 64],", module, StringComparison.Ordinal);
-    }
 }

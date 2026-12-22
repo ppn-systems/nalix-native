@@ -68,21 +68,21 @@ static void* nx_alloc(NxReader* r, int32_t count, size_t element_size)
     return data;
 }
 
-void text_free(Text* text)
+void text_free(Text* value)
 {
-    if (!text) return;
-    free(text->data);
-    text->data = NULL;
-    text->length = 0;
+    if (!value) return;
+    free(value->data);
+    memset(value, 0, sizeof(*value));
 }
 
-void text_array_free(TextArray* array)
+void text_array_free(TextArray* value)
 {
-    if (!array) return;
-    for (int32_t i = 0; array->data && i < array->count; i++) text_free(&array->data[i]);
-    free(array->data);
-    array->data = NULL;
-    array->count = 0;
+    if (!value) return;
+    for (int32_t i = 0; value->data && i < value->count; i++) {
+        text_free(&value->data[i]);
+    }
+    free(value->data);
+    memset(value, 0, sizeof(*value));
 }
 
 static void nx_write_header(NxWriter* w, PacketHeader value)
@@ -149,7 +149,9 @@ static bool nx_equal_int64(int64_t a, int64_t b)
 static void nx_write_text_array(NxWriter* w, TextArray value)
 {
     nx_put_length(w, value.count, value.data);
-    for (int32_t i = 0; w->ok && i < value.count; i++) nx_write_text(w, value.data[i]);
+    for (int32_t i = 0; w->ok && i < value.count; i++) {
+        nx_write_text(w, value.data[i]);
+    }
 }
 
 static TextArray nx_read_text_array(NxReader* r)
@@ -157,7 +159,9 @@ static TextArray nx_read_text_array(NxReader* r)
     TextArray value;
     value.count = nx_get_length(r, 4);
     value.data = (Text*)nx_alloc(r, value.count, sizeof(Text));
-    for (int32_t i = 0; r->ok && i < value.count; i++) value.data[i] = nx_read_text(r);
+    for (int32_t i = 0; r->ok && i < value.count; i++) {
+        value.data[i] = nx_read_text(r);
+    }
     return value;
 }
 
@@ -202,6 +206,26 @@ static int32_t nx_read_int32(NxReader* r)
 static bool nx_equal_int32(int32_t a, int32_t b)
 {
     return a == b;
+}
+
+static void nx_write_optional_int64(NxWriter* w, OptionalInt64 value)
+{
+    nx_put_le(w, value.has_value ? 1 : 0, 1);
+    if (value.has_value) nx_write_int64(w, value.value);
+}
+
+static OptionalInt64 nx_read_optional_int64(NxReader* r)
+{
+    OptionalInt64 value;
+    memset(&value, 0, sizeof(value));
+    value.has_value = nx_get_flag(r);
+    if (value.has_value) value.value = nx_read_int64(r);
+    return value;
+}
+
+static bool nx_equal_optional_int64(OptionalInt64 a, OptionalInt64 b)
+{
+    return a.has_value == b.has_value && (!a.has_value || nx_equal_int64(a.value, b.value));
 }
 
 static void nx_write_guid(NxWriter* w, Guid value)
@@ -415,8 +439,7 @@ size_t history_query_encode(const HistoryQuery* pkt, uint8_t* buf, size_t buf_si
     NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_int32(&w, pkt->limit);
-    nx_put_le(&w, pkt->has_before ? 1 : 0, 1);
-    if (pkt->has_before) nx_write_int64(&w, pkt->before);
+    nx_write_optional_int64(&w, pkt->before);
     return w.ok ? w.used : 0;
 }
 
@@ -427,8 +450,7 @@ size_t history_query_decode(HistoryQuery* pkt, const uint8_t* buf, size_t buf_si
     NxReader r = { buf, buf_size, 0, true };
     pkt->header = nx_read_header(&r);
     pkt->limit = nx_read_int32(&r);
-    pkt->has_before = nx_get_flag(&r);
-    if (pkt->has_before) pkt->before = nx_read_int64(&r);
+    pkt->before = nx_read_optional_int64(&r);
     if (!r.ok) {
         memset(pkt, 0, sizeof(*pkt));
         return 0;
@@ -441,8 +463,7 @@ bool history_query_equals(const HistoryQuery* a, const HistoryQuery* b)
     if (!a || !b) return false;
     if (!nx_equal_header(a->header, b->header)) return false;
     if (!nx_equal_int32(a->limit, b->limit)) return false;
-    if (a->has_before != b->has_before) return false;
-    if (a->has_before && !nx_equal_int64(a->before, b->before)) return false;
+    if (!nx_equal_optional_int64(a->before, b->before)) return false;
     return true;
 }
 

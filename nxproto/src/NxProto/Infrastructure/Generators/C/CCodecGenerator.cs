@@ -21,6 +21,7 @@ public sealed class CCodecGenerator : ICodecGenerator
     public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
     {
         ArgumentNullException.ThrowIfNull(packets);
+        GeneratedNames.Check(packets, CNaming.TypesFor(packets), CNaming.Function, CNaming.Field);
         return
         [
             new GeneratedFile("include/packets.h", CHeaderTemplate.Render(packets)),

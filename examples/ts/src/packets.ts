@@ -86,6 +86,18 @@ class WireWriter {
     items.forEach((item) => write(item));
   }
 
+  public map<K, V>(entries: ReadonlyMap<K, V>, writeKey: (key: K) => void, writeValue: (value: V) => void): void {
+    this.int32(entries.size);
+    entries.forEach((value, key) => {
+      writeKey(key);
+      writeValue(value);
+    });
+  }
+
+  public skip(size: number): void {
+    this.claim(size);
+  }
+
   public optional<T>(value: T | null, write: (value: T) => void): void {
     this.bool(value != null);
     if (value != null) {
@@ -154,6 +166,15 @@ class WireReader {
 
   public sequence<T>(elementSize: number, read: () => T): T[] {
     return Array.from({ length: this.length(elementSize) }, () => read());
+  }
+
+  public map<K, V>(entrySize: number, readKey: () => K, readValue: () => V): Map<K, V> {
+    return new Map(this.sequence(entrySize, () => [readKey(), readValue()] as const));
+  }
+
+  public skipAfter<T>(value: T, size: number): T {
+    this.claim(size);
+    return value;
   }
 
   public optional<T>(read: () => T): T | null {

@@ -43,18 +43,18 @@ One project whose folders are its layers. Dependencies point inwards, which a te
 graph TD
     CommandLine["CommandLine<br/>arguments, output, composition"] --> Infrastructure
     CommandLine --> Application
-    Infrastructure["Infrastructure<br/>Roslyn, reflection, files, generators"] --> Application
+    Infrastructure["Infrastructure<br/>Roslyn, files, generators"] --> Application
     Application["Application<br/>CodecGenerationService and its ports"] --> Domain
     Domain["Domain<br/>contracts, schemas, wire types"]
 ```
 
 | Layer | Holds |
 | :--- | :--- |
-| `Domain/Wire` | `WireType`: how a value travels. It knows neither C# nor a target language. |
-| `Domain/Schemas` | `PacketSchema` and `PacketField`: a packet as generators see it, always valid. |
-| `Domain/Contracts` | `PacketContract`: a packet as it is declared in C#. `PacketSchemaFactory` and `WireTypeMapper` turn it into a schema. |
+| `Domain/Wire` | `WireType` and `WireField`: how values travel. They know neither C# nor a target language. |
+| `Domain/Schemas` | `PacketSchema`: a packet as generators see it, always valid. |
+| `Domain/Contracts` | `PacketContract`: a packet as it is declared in C#. `PacketSchemaFactory` and `WireTypeMapper` turn it into a schema, `MemoryLayout` knows how .NET lays out what Nalix copies from memory. |
 | `Application` | `CodecGenerationService`, and the ports `IContractReader`, `ICodecGenerator` and `IFileStore`. |
-| `Infrastructure` | Readers for projects and assemblies, one generator per language, the disk. |
+| `Infrastructure` | Readers for projects and assemblies on top of Roslyn, one generator per language, the disk. |
 | `CommandLine` | The `nxproto` command. |
 
 ```mermaid
@@ -78,9 +78,12 @@ sequenceDiagram
 
 Files are written last, so a failure leaves nothing half done.
 
+The tool is published with Native AOT, so it uses no reflection: contracts are read as symbols of the C# compiler and never
+loaded. The CI compares what the native program generates with the output of the tested build.
+
 To extend NxProto:
 
-- **A C# type**: add it to `WireTypeMapper`, to `AllTypes` in the test contracts, and to the [type mapping](type-mapping.md).
+- **A C# type**: add it to `WireTypeMapper`, to the test contracts, and to the [type mapping](type-mapping.md).
 - **A language**: implement `ICodecGenerator` in a folder of `Infrastructure/Generators` and register it in `Program`. The
   option on the command line follows from its `Id`.
 
@@ -89,5 +92,6 @@ To extend NxProto:
 | Level | Where |
 | :--- | :--- |
 | Units | Next to each project |
-| Wire format | `nxproto/tests/NxProto.Tests/Conformance`: generated code decodes and encodes what Nalix itself wrote |
+| Wire format | `nxproto/tests/NxProto.Tests/Conformance`: generated code and Nalix read and write the same random packets, damaged ones included |
+| Transforms and keys | [`tests/vectors`](../tests/README.md#vectors): LZ4, ciphers, handshake and proof of work against what Nalix wrote |
 | Sessions | [`tests/Nalix.InteropHost`](../tests): both clients and the C ABI against a real Nalix host |

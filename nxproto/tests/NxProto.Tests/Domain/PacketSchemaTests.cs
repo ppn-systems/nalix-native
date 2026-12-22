@@ -26,7 +26,7 @@ public sealed class PacketSchemaTests
         PacketSchema schema = Create(
             new("Text", new WireType.Text()),
             new("Keys", new WireType.Sequence(new WireType.Opaque(OpaqueKind.Bytes32))),
-            new("Maybe", s_int32, IsNullable: true));
+            new("Maybe", new WireType.Nullable(s_int32)));
 
         Assert.Equal(6 + 4 + 4 + 1, schema.MinimumSize);
         Assert.True(schema.IsVariable);
@@ -43,5 +43,5 @@ public sealed class PacketSchemaTests
         Assert.Contains("several fields named 'A'", error.Message, StringComparison.Ordinal);
     }
 
-    private static PacketSchema Create(params PacketField[] fields) => new("Test", 0x1000, [PacketField.Header, .. fields]);
+    private static PacketSchema Create(params WireField[] fields) => new("Test", 0x1000, [WireField.Header, .. fields]);
 }

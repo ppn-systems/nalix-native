@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 
 namespace NxProto.Infrastructure.Generators.Rust;
@@ -20,6 +19,9 @@ internal static class RustTypeMapper
         WireType.Text => "String",
         WireType.Binary => "Vec<u8>",
         WireType.Sequence sequence => $"Vec<{Name(sequence.Element)}>",
+        WireType.Map map => $"Vec<({Name(map.Key)}, {Name(map.Value)})>",
+        WireType.Nullable nullable => $"Option<{Name(nullable.Value)}>",
+        WireType.Composite composite => composite.Name,
         _ => throw Unsupported(type)
     };
 
@@ -32,7 +34,7 @@ internal static class RustTypeMapper
     /// <summary>Returns an expression that reads a value from the reader <c>r</c>, or returns the error.</summary>
     public static string Read(WireType type) => type switch
     {
-        WireType.Header => "PacketHeader::decode(&r.take::<{ PacketHeader::SIZE }>()?)?",
+        WireType.Header => "PacketHeader::from_bytes(r.take()?)",
         WireType.Scalar { Kind: ScalarKind.Bool } => "r.take::<1>()? != [0]",
         WireType.Scalar scalar => $"{ScalarName(scalar.Kind)}::from_le_bytes(r.take()?)",
         _ => ReadResult(type) + "?"
@@ -45,6 +47,9 @@ internal static class RustTypeMapper
         WireType.Text => "r.text()",
         WireType.Binary => "r.bytes()",
         WireType.Sequence sequence => $"r.sequence({sequence.Element.MinimumSize}, |r| {ReadResult(sequence.Element)})",
+        WireType.Map map => $"r.sequence({map.EntrySize}, |r| Ok(({Read(map.Key)}, {Read(map.Value)})))",
+        WireType.Nullable nullable => $"r.optional(|r| {ReadResult(nullable.Value)})",
+        WireType.Composite composite => $"{composite.Name}::read(r)",
         _ => $"Ok({Read(type)})"
     };
 
@@ -57,6 +62,9 @@ internal static class RustTypeMapper
         WireType.Text => $"w.bytes({Receiver(reference)}.as_bytes())",
         WireType.Binary => $"w.bytes({reference})",
         WireType.Sequence sequence => $"w.sequence({reference}, |w, item| {WriteReferenced(sequence.Element, "item")})",
+        WireType.Map map => $"w.sequence({reference}, |w, (key, value)| {{ {WriteReferenced(map.Key, "key")}?; {WriteReferenced(map.Value, "value")} }})",
+        WireType.Nullable nullable => $"w.optional({reference}, |w, value| {WriteReferenced(nullable.Value, "value")})",
+        WireType.Composite => $"{Receiver(reference)}.write(w)",
         _ => throw Unsupported(type)
     };
 

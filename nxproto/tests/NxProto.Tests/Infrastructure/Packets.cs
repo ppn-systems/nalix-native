@@ -15,7 +15,7 @@ internal static class Packets
     public static WireType Int32 { get; } = new WireType.Scalar(ScalarKind.Int32);
 
     public static PacketSchema Create(string name, ushort opcode, params (string Name, WireType Type)[] fields)
-        => new(name, opcode, [PacketField.Header, .. fields.Select(f => new PacketField(f.Name, f.Type))]);
+        => new(name, opcode, [WireField.Header, .. fields.Select(f => new WireField(f.Name, f.Type))]);
 
     public static string Generate(ICodecGenerator generator, string path, params PacketSchema[] packets)
         => generator.Generate(packets).Single(f => f.Path == path).Content;

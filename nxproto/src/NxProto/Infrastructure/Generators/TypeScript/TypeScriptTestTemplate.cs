@@ -32,7 +32,7 @@ internal static class TypeScriptTestTemplate
                 """);
             for (int i = 0; i < packet.Fields.Count; i++)
             {
-                PacketField field = packet.Fields[i];
+                WireField field = packet.Fields[i];
                 _ = code.AppendLine($"  pkt.{TypeScriptTypeMapper.Property(field.Name)} = {Sample(field.Type, name, i + 1)};");
             }
             _ = code.AppendLine($$"""
@@ -56,6 +56,9 @@ internal static class TypeScriptTestTemplate
         WireType.Text => "'h\\u00e9'",
         WireType.Binary => "new Uint8Array([1, 2, 0xfe])",
         WireType.Sequence sequence => $"[{Sample(sequence.Element, packet, seed)}, {Sample(sequence.Element, packet, seed + 1)}]",
+        WireType.Map map => $"new Map([[{Sample(map.Key, packet, seed)}, {Sample(map.Value, packet, seed + 1)}]])",
+        WireType.Nullable nullable => Sample(nullable.Value, packet, seed),
+        WireType.Composite composite => TypeScriptTypeMapper.Literal(composite, t => Sample(t, packet, seed)),
         WireType.Scalar { Kind: ScalarKind.Bool } => "true",
         WireType.Scalar { Kind: ScalarKind.Int64 or ScalarKind.UInt64 } => $"{123456789012345000L + seed}n",
         WireType.Scalar { Kind: ScalarKind.Single or ScalarKind.Double } => $"-{seed}.25",

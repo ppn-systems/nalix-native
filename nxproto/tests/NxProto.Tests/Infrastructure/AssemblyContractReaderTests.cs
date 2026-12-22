@@ -1,52 +1,39 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using NxProto.Domain.Contracts;
 using NxProto.Infrastructure.Contracts;
 using NxProto.Tests.Contracts;
 using Xunit;
 
 namespace NxProto.Tests.Infrastructure;
 
-public sealed class AssemblyContractReaderTests
+public sealed class AssemblyContractReaderTests : IDisposable
 {
-    [Theory]
-    [InlineData(typeof(PropertyOpcode), 0x0501)]
-    [InlineData(typeof(ConstantOpcode), 0x0502)]
-    [InlineData(typeof(BothOpcodes), 0x0503)]
-    [InlineData(typeof(NoOpcode), 0)]
-    public void Opcode_IsThatOfAStaticMember(Type type, int expected) => Assert.Equal(expected, AssemblyContractReader.Read(type).Opcode);
+    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("nxproto_");
+
+    public void Dispose() => _directory.Delete(recursive: true);
 
     [Fact]
-    public async Task Assembly_IsReadWithItsMembers()
+    public async Task MissingDependencies_AreNamedAsTheCause()
     {
-        IReadOnlyList<PacketContract> contracts = await new AssemblyContractReader().ReadAsync(typeof(AllTypes).Assembly.Location);
+        string alone = Path.Combine(_directory.FullName, "Alone.dll");
+        File.Copy(typeof(AllTypes).Assembly.Location, alone);
 
-        PacketContract contract = Assert.Single(contracts);
-        Assert.Equal(nameof(AllTypes), contract.Name);
-        Assert.Equal(AllTypes.StaticOpCode, contract.Opcode);
-        Assert.Contains(new ContractMember("Shade", new ContractType("System.UInt16"), 22, false), contract.Members);
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => new AssemblyContractReader().ReadAsync(alone));
+        Assert.Contains("dotnet publish", error.Message, StringComparison.Ordinal);
     }
 
-    private sealed class PropertyOpcode
+    [Fact]
+    public async Task OtherFiles_AreRefused()
     {
-        public static ushort StaticOpCode => 0x0501;
+        string text = Path.Combine(_directory.FullName, "Text.dll");
+        await File.WriteAllTextAsync(text, "This is not an assembly.");
+
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => new AssemblyContractReader().ReadAsync(text));
+        Assert.Contains("not a .NET assembly", error.Message, StringComparison.Ordinal);
     }
 
-    private sealed class ConstantOpcode
-    {
-        public const ushort OpCode = 0x0502;
-    }
-
-    private sealed class BothOpcodes
-    {
-        public const ushort OpCode = 1;
-
-        public static ushort StaticOpCode => 0x0503;
-    }
-
-    private sealed class NoOpcode
-    {
-        public int Value { get; set; }
-    }
+    [Fact]
+    public async Task AMissingFile_IsReported()
+        => await Assert.ThrowsAsync<FileNotFoundException>(() => new AssemblyContractReader().ReadAsync(Path.Combine(_directory.FullName, "No.dll")));
 }

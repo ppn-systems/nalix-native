@@ -20,20 +20,25 @@ public sealed partial class ChatMessage : PacketBase<ChatMessage>, IPacketStatic
 }
 ```
 
-- NxProto takes every class with `[Packet]`.
+- NxProto takes every class with `[Packet]` that is not abstract or generic.
 - The opcode comes from `[PacketOpcode]` on the class, or else from a static `StaticOpCode`, `OpCode`, `OpCodeValue` or
   `OPCODE`. Opcodes up to `0x00FF` belong to Nalix.
-- Only members with `[SerializeOrder(n)]` or `[SerializeHeader(n)]` are included, in the order of `n`; those with
-  `[SerializeIgnore]` are left out. Two members cannot share a number.
+- As in Nalix, public members are included, and those with `[SerializeOrder(n)]` or `[SerializeHeader(n)]` whatever their
+  visibility; `[SerializeIgnore]` leaves one out. They travel in the order of `n`, then those without a number in the order
+  of declaration, base classes first. Two members cannot share a number.
 - The packet header comes first and need not be declared.
 - Members can have the types in the [type mapping](../type-mapping.md).
 - A packet that implements `IPacketStreamable` can be streamed by the clients, once its `IsEndOfStream` has a number too.
+
+- Names have to stay different in the generated code, where `UserId` and `User_Id` are both `user_id`, and a type cannot have
+  the name of one the code brings along, such as `PacketHeader`. NxProto names what clashes.
 
 [`examples/contracts`](../../examples/contracts) is a complete project.
 
 ## Generating code
 
-Take `nxproto` from the [releases](https://github.com/ppn-systems/nalix-native/releases), or run it from this repository:
+Take `nxproto` from the [releases](https://github.com/ppn-systems/nalix-native/releases). It is a single native program that
+starts at once; it asks the installed .NET SDK how the project is compiled. Or run it from this repository:
 
 ```bash
 dotnet restore examples/contracts/Chat.Contracts.csproj
@@ -49,6 +54,11 @@ dotnet run --project nxproto/src/NxProto -- examples/contracts/Chat.Contracts.cs
 | `--c <directory>`, `--rust <directory>`, `--ts <directory>` | The languages to generate, at least one |
 | `-v`, `--verbose` | Print details of failures |
 | `-h`, `--help` and `--version` | |
+
+- It reads the source of a project, or the metadata of an assembly. Neither is built or executed.
+- Members that other source generators add are only seen in an assembly.
+- An assembly does not tell the order of fields and properties without `[SerializeOrder]` if a class has both. NxProto then
+  asks for the project.
 
 It exits with 0 on success, 1 when generating failed and 2 when the arguments are wrong. Every problem in the contracts is
 reported at once, and nothing is written then.

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Generates again all code in this repository that comes from NxProto. Run it after a change to a generator or to one of
 # the contracts below. The CI fails when the result differs from what is committed.
+#
+# Uses the tool in this repository, or the program that NXPROTO names.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,7 +12,11 @@ trap 'rm -rf "$work"' EXIT
 # Generates code for a project, whose packages have to be there to read it.
 nxproto() {
   dotnet restore "$1"
-  dotnet run --project "$root/nxproto/src/NxProto" -c Release -- "$@"
+  if [ -n "${NXPROTO:-}" ]; then
+    "$NXPROTO" "$@"
+  else
+    dotnet run --project "$root/nxproto/src/NxProto" -c Release -- "$@"
+  fi
 }
 
 examples="$root/examples"

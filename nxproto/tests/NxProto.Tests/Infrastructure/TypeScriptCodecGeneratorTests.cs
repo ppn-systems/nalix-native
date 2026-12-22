@@ -49,7 +49,7 @@ public sealed class TypeScriptCodecGeneratorTests
     [Fact]
     public void NullableFields_StartAsNull()
     {
-        PacketSchema packet = new("Probe", 1, [PacketField.Header, new PacketField("Maybe", Packets.Int32, IsNullable: true)]);
+        PacketSchema packet = Packets.Create("Probe", 1, ("Maybe", new WireType.Nullable(Packets.Int32)));
 
         Assert.Contains("public maybe: number | null = null;", Packets.Generate(_generator, "src/packets.ts", packet), StringComparison.Ordinal);
     }

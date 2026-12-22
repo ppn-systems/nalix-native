@@ -16,6 +16,10 @@ internal static class RustNaming
         "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield"
     };
 
+    /// <summary>Types that the generated code uses itself.</summary>
+    public static IReadOnlyList<string> Types { get; } =
+        ["Default", "Err", "FnOnce", "FnMut", "Fn", "Into", "Ok", "Option", "PacketError", "PacketHeader", "Reader", "Result", "Self", "String", "Vec", "Writer"];
+
     /// <summary>Returns the name of a struct field, escaped where Rust reserves it.</summary>
     public static string Field(string name)
     {

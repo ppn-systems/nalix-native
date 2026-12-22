@@ -12,11 +12,11 @@ static void test_chat_message(void)
     ChatMessage pkt;
     chat_message_init(&pkt);
     pkt.header.sequence_id = 0x1234;
-    static uint8_t s1[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = s1;
-    static uint8_t s2[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = s2;
+    static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = a0;
+    static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = a1;
     memset(&pkt.sent_at, 0x04, sizeof(pkt.sent_at));
 
-    static uint8_t buf[CHAT_MESSAGE_MIN_SIZE + 640];
+    static uint8_t buf[CHAT_MESSAGE_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = chat_message_encode(&pkt, buf, sizeof(buf));
     assert(written >= CHAT_MESSAGE_MIN_SIZE);
@@ -37,13 +37,14 @@ static void test_history_item(void)
     HistoryItem pkt;
     history_item_init(&pkt);
     pkt.header.sequence_id = 0x1234;
-    static uint8_t s1[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = s1;
-    static uint8_t s2[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = s2;
+    static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = a0;
+    static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = a1;
     memset(&pkt.sent_at, 0x04, sizeof(pkt.sent_at));
-    static uint8_t s4[] = { 'h', 'i' }; static Text a4[] = { { 2, s4 }, { 0, NULL }, { -1, NULL } }; pkt.tags.count = 3; pkt.tags.data = a4;
+    static Text a3[2]; pkt.tags.count = 2; pkt.tags.data = a3;
+    static uint8_t a4[] = { 'h', 0xC3, 0xA9 }; a3[0].length = 3; a3[0].data = a4;
     pkt.is_end_of_stream = 1;
 
-    static uint8_t buf[HISTORY_ITEM_MIN_SIZE + 960];
+    static uint8_t buf[HISTORY_ITEM_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_item_encode(&pkt, buf, sizeof(buf));
     assert(written >= HISTORY_ITEM_MIN_SIZE);
@@ -65,9 +66,10 @@ static void test_history_query(void)
     history_query_init(&pkt);
     pkt.header.sequence_id = 0x1234;
     memset(&pkt.limit, 0x02, sizeof(pkt.limit));
-    pkt.has_before = true; memset(&pkt.before, 0x03, sizeof(pkt.before));
+    pkt.before.has_value = true;
+    memset(&pkt.before.value, 0x03, sizeof(pkt.before.value));
 
-    static uint8_t buf[HISTORY_QUERY_MIN_SIZE + 480];
+    static uint8_t buf[HISTORY_QUERY_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_query_encode(&pkt, buf, sizeof(buf));
     assert(written >= HISTORY_QUERY_MIN_SIZE);
@@ -110,10 +112,10 @@ static void test_login_request(void)
     LoginRequest pkt;
     login_request_init(&pkt);
     pkt.header.sequence_id = 0x1234;
-    static uint8_t s1[] = { 'h', 0xC3, 0xA9 }; pkt.user.length = 3; pkt.user.data = s1;
-    static uint8_t s2[] = { 'h', 0xC3, 0xA9 }; pkt.password.length = 3; pkt.password.data = s2;
+    static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.user.length = 3; pkt.user.data = a0;
+    static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.password.length = 3; pkt.password.data = a1;
 
-    static uint8_t buf[LOGIN_REQUEST_MIN_SIZE + 480];
+    static uint8_t buf[LOGIN_REQUEST_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = login_request_encode(&pkt, buf, sizeof(buf));
     assert(written >= LOGIN_REQUEST_MIN_SIZE);

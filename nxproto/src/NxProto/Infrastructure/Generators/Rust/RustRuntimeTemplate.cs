@@ -84,6 +84,18 @@ internal static class RustRuntimeTemplate
             }
         """;
 
+    private const string WriterOptional = """
+
+            fn optional<T>(
+                &mut self,
+                value: &Option<T>,
+                write: impl Fn(&mut Self, &T) -> Result<(), PacketError>,
+            ) -> Result<(), PacketError> {
+                self.put(&[value.is_some() as u8])?;
+                value.as_ref().map_or(Ok(()), |value| write(self, value))
+            }
+        """;
+
     private const string Reader = """
         }
 
@@ -106,12 +118,18 @@ internal static class RustRuntimeTemplate
                 bytes.copy_from_slice(self.slice(N)?);
                 Ok(bytes)
             }
+        """;
 
-            /// Reads the marker in front of a nullable value.
-            fn flag(&mut self) -> Result<bool, PacketError> {
+    private const string ReaderOptional = """
+
+            /// Reads a value behind a marker that tells whether there is one.
+            fn optional<T>(
+                &mut self,
+                read: impl Fn(&mut Self) -> Result<T, PacketError>,
+            ) -> Result<Option<T>, PacketError> {
                 match self.take()? {
-                    [0u8] => Ok(false),
-                    [1] => Ok(true),
+                    [0u8] => Ok(None),
+                    [1] => read(self).map(Some),
                     _ => Err(PacketError::Malformed),
                 }
             }
@@ -163,7 +181,6 @@ internal static class RustRuntimeTemplate
         }
 
         /// Header at the start of every packet.
-        #[repr(C)]
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
         pub struct PacketHeader {
             pub opcode: u16,
@@ -187,13 +204,16 @@ internal static class RustRuntimeTemplate
             }
 
             pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-                let [op0, op1, flags, priority, seq0, seq1] = Reader { buf }.take()?;
-                Ok(Self {
+                Ok(Self::from_bytes(Reader { buf }.take()?))
+            }
+
+            pub fn from_bytes([op0, op1, flags, priority, seq0, seq1]: [u8; 6]) -> Self {
+                Self {
                     opcode: u16::from_le_bytes([op0, op1]),
                     flags,
                     priority,
                     sequence_id: u16::from_le_bytes([seq0, seq1]),
-                })
+                }
             }
         }
 
@@ -201,9 +221,10 @@ internal static class RustRuntimeTemplate
 
     public static void Write(CodeBuilder code, IReadOnlyList<PacketSchema> packets)
     {
-        WireType[] types = [.. packets.SelectMany(p => p.Fields).Select(f => f.Type)];
+        IReadOnlyList<WireType> types = PacketSchema.TypesIn(packets);
         bool allocates = types.Any(t => t is WireType.Prefixed);
-        bool hasText = types.Any(t => t is WireType.Text or WireType.Sequence { Element: WireType.Text });
+        bool hasOptional = types.Any(t => t is WireType.Nullable);
+        bool hasText = types.Any(t => t is WireType.Text);
 
         _ = code.AppendLine(Preamble);
         if (allocates)
@@ -220,7 +241,15 @@ internal static class RustRuntimeTemplate
         {
             _ = code.AppendLine(WriterCollections);
         }
+        if (hasOptional)
+        {
+            _ = code.AppendLine(WriterOptional);
+        }
         _ = code.AppendLine(Reader);
+        if (hasOptional)
+        {
+            _ = code.AppendLine(ReaderOptional);
+        }
         if (allocates)
         {
             _ = code.AppendLine(ReaderCollections);

@@ -1,72 +1,64 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Microsoft.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis.CSharp;
 using NxProto.Domain.Contracts;
 using NxProto.Infrastructure.Contracts;
+using NxProto.Tests.Contracts;
 using Xunit;
 
 namespace NxProto.Tests.Infrastructure;
 
 public sealed class ProjectContractReaderTests
 {
-    private const string Attributes = """
-        using System;
-        using System.Collections.Generic;
-        using Nalix.Abstractions.Networking.Packets;
-        using Nalix.Abstractions.Serialization;
-
-        namespace Nalix.Abstractions.Networking.Packets { public sealed class PacketAttribute : Attribute; }
-        namespace Nalix.Abstractions.Serialization
-        {
-            public sealed class SerializeOrderAttribute(int order) : Attribute { public int Order => order; }
-            public sealed class SerializeHeaderAttribute(int order) : Attribute { public int Order => order; }
-            public sealed class SerializeIgnoreAttribute : Attribute;
-        }
-
-        """;
-
     [Fact]
-    public void Members_AreThoseWithAnOrder()
+    public async Task AProject_HasTheContractsOfItsAssembly()
     {
-        PacketContract packet = Assert.Single(Read("""
-            public abstract class Base { [SerializeHeader(0)] public int Id { get; set; } }
+        IReadOnlyList<PacketContract> project = await new ProjectContractReader().ReadAsync(ContractsProject());
+        IReadOnlyList<PacketContract> assembly = await new AssemblyContractReader().ReadAsync(typeof(AllTypes).Assembly.Location);
 
-            [Packet] public sealed class Chat : Base
-            {
-                public const ushort OpCode = 0x0102;
-                [SerializeOrder(1)] public string Text { get; set; }
-                [SerializeOrder(0)] private long? _room;
-                [SerializeOrder(2), SerializeIgnore] public object Local { get; set; }
-                public object Unmarked { get; set; }
-            }
-            """));
-
-        Assert.Equal("Chat", packet.Name);
-        Assert.Equal(0x0102, packet.Opcode);
+        Assert.Equal(["AllTypes", "Collections", "Members", "Structures", "Tuples"], project.Select(p => p.Name).Order());
         Assert.Equal(
-        [
-            new ContractMember("Id", new ContractType("System.Int32"), 0, true),
-            new ContractMember("Text", new ContractType("System.String"), 1, false)
-        ], packet.Members.Where(m => m.Name != "_room").OrderBy(m => m.Name));
-        Assert.Equal("System.Nullable<System.Int64>", packet.Members.Single(m => m.Name == "_room").Type.ToString());
+            PacketSchemaFactory.Create(project).OrderBy(p => p.Name).Select(p => (p.Name, p.Opcode, string.Join('\n', p.Fields))),
+            PacketSchemaFactory.Create(assembly).OrderBy(p => p.Name).Select(p => (p.Name, p.Opcode, string.Join('\n', p.Fields))));
+        Assert.Equal(AllTypes.StaticOpCode, project.Single(p => p.Name == nameof(AllTypes)).Opcode);
     }
 
     [Fact]
-    public void PartialClasses_AreReadOnce()
-        => Assert.Single(Read("[Packet] public partial class A; public partial class A { [SerializeOrder(0)] public int X; }"));
+    public async Task AReferencedProject_IsReadFromSource()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("nxproto_");
+        try
+        {
+            // Its base class is in a project that was never built and that has several frameworks.
+            string library = directory.CreateSubdirectory("Library").FullName;
+            string packets = directory.CreateSubdirectory("Packets").FullName;
+            await File.WriteAllTextAsync(Path.Combine(library, "Library.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net10.0;netstandard2.0</TargetFrameworks></PropertyGroup></Project>
+                """);
+            await File.WriteAllTextAsync(Path.Combine(library, "Base.cs"), """
+                namespace Library;
+                public class PacketAttribute : System.Attribute { }
+                public abstract class Base { public int Mixed { get; set; } public long Field; }
+                """);
+            string project = Path.Combine(packets, "Packets.csproj");
+            await File.WriteAllTextAsync(project, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  <ItemGroup><ProjectReference Include="../Library/Library.csproj" /></ItemGroup>
+                </Project>
+                """);
+            await File.WriteAllTextAsync(Path.Combine(packets, "Hello.cs"), "[Library.Packet] public class Hello : Library.Base { public string? Text; }");
 
-    [Theory]
-    [InlineData("public const ushort OpCode = 0x10;", 0x10)]
-    [InlineData("public static ushort StaticOpCode => 0x11;", 0x11)]
-    [InlineData("public static ushort StaticOpCode { get; } = 0x12;", 0x12)]
-    [InlineData("public static ushort StaticOpCode { get { return 0x13; } }", 0x13)]
-    [InlineData("public const ushort OPCODE = 1; public static ushort StaticOpCode => 0x14;", 0x14)]
-    [InlineData("public int OpCode => 5;", 0)]
-    [InlineData("", 0)]
-    public void Opcode_IsThatOfAStaticMember(string member, int expected)
-        => Assert.Equal(expected, Assert.Single(Read($"[Packet] public sealed class A {{ {member} }}")).Opcode);
+            PacketContract hello = Assert.Single(await new ProjectContractReader().ReadAsync(project));
+            Assert.Equal(["Mixed", "Field", "Text"], hello.Members.Select(m => m.Name));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 
     [Fact]
     public void MissingPackages_AreNamedAsTheCause()
@@ -78,16 +70,6 @@ public sealed class ProjectContractReaderTests
         Assert.Contains("dotnet restore", error.Message, StringComparison.Ordinal);
     }
 
-    private static List<PacketContract> Read(string source)
-    {
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            "Contracts",
-            [CSharpSyntaxTree.ParseText(Attributes + source)],
-            [.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-                .Select(p => MetadataReference.CreateFromFile(p))],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        Assert.DoesNotContain(compilation.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
-        return ProjectContractReader.Read(compilation);
-    }
+    internal static string ContractsProject([CallerFilePath] string path = "") => Path.GetFullPath(Path.Combine(
+        Path.GetDirectoryName(path)!, "..", "..", "NxProto.Tests.Contracts", "NxProto.Tests.Contracts.csproj"));
 }

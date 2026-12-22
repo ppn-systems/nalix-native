@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using NxProto.Application;
+using NxProto.Domain;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 using NxProto.Infrastructure.Generators.C;
@@ -26,6 +27,46 @@ public sealed class GeneratedNamesTests
     public void Packets_HaveTheSameMembersInEveryLanguage() => Assert.All(this.Sources(), source =>
         Assert.All(["encode", "decode", "OPCODE", "MIN_SIZE", "PacketHeader"], name =>
             Assert.Contains(name, source, StringComparison.Ordinal)));
+
+    [Theory]
+    [InlineData("c", "PacketHeader", "NxReader", "Text", "TextArray", "Int32TextMap", "Int32TextEntry", "OptionalInt32", "Guid")]
+    [InlineData("rust", "PacketHeader", "PacketError", "String", "Vec", "Option", "Result", "Reader")]
+    [InlineData("ts", "PacketHeader", "WireReader", "Uint8Array", "Map", "Math", "DataView")]
+    public void TypesTheCodeNeedsItself_AreRefused(string generator, params string[] names) => Assert.All(names, name =>
+    {
+        PacketSchema user = Packets.Create("User", 1,
+            ("Id", new WireType.Opaque(OpaqueKind.Guid)),
+            ("Tags", new WireType.Sequence(new WireType.Text())),
+            ("Names", new WireType.Map(Packets.Int32, new WireType.Text())),
+            ("Level", new WireType.Nullable(Packets.Int32)));
+
+        Assert.StartsWith(name + ": the generated code has a type of this name", this.Refuse(generator, user, Packets.Create(name, 2)), StringComparison.Ordinal);
+        PacketSchema owner = Packets.Create("Owner", 2, ("Part", new WireType.Composite(name, [new WireField("Id", Packets.Int32)])));
+        Assert.StartsWith(name + ": the generated code has a type of this name", this.Refuse(generator, user, owner), StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public void TypesTheCodeDoesNotNeed_KeepTheirNames()
+        => Assert.NotEmpty(new CCodecGenerator().Generate([Packets.Create("Text", 1, ("Id", Packets.Int32)), Packets.Create("Guid", 2)]));
+
+    [Theory]
+    [InlineData("c")]
+    [InlineData("rust")]
+    public void MembersThatBecomeTheSame_AreRefused(string generator)
+    {
+        PacketSchema packet = Packets.Create("Sample", 1, ("UserId", Packets.Int32), ("User_Id", Packets.Int32));
+
+        Assert.Equal("Sample: 'UserId' and 'User_Id' have the same name in the generated code", this.Refuse(generator, packet));
+    }
+
+    [Fact]
+    public void PacketsWhoseFunctionsBecomeTheSame_AreRefusedInC()
+        => Assert.Equal(
+            "'HttpCall' and 'HTTPCall' have the same name in the generated code",
+            this.Refuse("c", Packets.Create("HttpCall", 1), Packets.Create("HTTPCall", 2)));
+
+    private string Refuse(string generator, params PacketSchema[] packets) => Assert.Single(
+        Assert.Throws<InvalidContractException>(() => _generators.Single(g => g.Id == generator).Generate(packets)).Problems);
 
     // The first file for C is the header, for the others the module.
     private IEnumerable<string> Sources()

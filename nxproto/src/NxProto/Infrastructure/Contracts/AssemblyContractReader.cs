@@ -1,107 +1,57 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using NxProto.Application;
 using NxProto.Domain.Contracts;
 
 namespace NxProto.Infrastructure.Contracts;
 
 /// <summary>
-/// Reads contracts from a compiled assembly. Its dependencies must be next to it.
+/// Reads contracts from a compiled assembly without running it. Its dependencies must be next to it.
 /// </summary>
 public sealed class AssemblyContractReader : IContractReader
 {
-    private const BindingFlags DeclaredInstance =
-        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-
-    private const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
     /// <inheritdoc/>
     public bool CanRead(string path) => Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<PacketContract>>([.. LoadTypes(path).Where(IsPacket).Select(Read)]);
-
-    /// <summary>Reads the contract of one packet class.</summary>
-    public static PacketContract Read(Type type)
+    public async Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(type);
-        return new PacketContract(type.Name, type.FullName ?? type.Name, ReadOpcode(type), [.. ReadMembers(type)]);
+        string runtime = await DotnetCommand.FindRuntimeAsync(cancellationToken).ConfigureAwait(false);
+        return Read(path, runtime);
     }
 
-    /// <summary>Describes a type as contracts mention it.</summary>
-    public static ContractType Describe(Type type)
+    /// <summary>Reads the contracts of an assembly.</summary>
+    /// <param name="path">Path of the assembly.</param>
+    /// <param name="runtime">Folder with the assemblies of .NET.</param>
+    /// <exception cref="InvalidOperationException">Assemblies it depends on are missing.</exception>
+    public static List<PacketContract> Read(string path, string runtime)
     {
-        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(path);
 
-        if (type.IsEnum)
-        {
-            return Describe(Enum.GetUnderlyingType(type));
-        }
+        path = Path.GetFullPath(path);
+        PortableExecutableReference assembly = MetadataReference.CreateFromFile(path);
+        IEnumerable<string> dependencies = Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.dll")
+            .Where(file => file != path)
+            .Concat(Directory.EnumerateFiles(runtime, "*.dll"))
+            .DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "Contracts",
+            references: [assembly, .. dependencies.Select(file => MetadataReference.CreateFromFile(file))],
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary, metadataImportOptions: MetadataImportOptions.All));
 
-        if (type.IsSZArray)
-        {
-            return new ContractType(ContractType.Array, Describe(type.GetElementType()!));
-        }
-
-        string name = type.Name.Split('`')[0];
-        string fullName = string.IsNullOrEmpty(type.Namespace) ? name : $"{type.Namespace}.{name}";
-        return new ContractType(fullName, [.. type.GetGenericArguments().Select(Describe)]);
+        return compilation.GetAssemblyOrModuleSymbol(assembly) is IAssemblySymbol symbol
+            ? SymbolContractReader.Read(
+                compilation,
+                TypesIn(symbol.GlobalNamespace).OrderBy(type => type.MetadataToken),
+                "Put the assemblies it depends on next to it with 'dotnet publish', or read the project instead.")
+            : throw new InvalidOperationException($"'{path}' is not a .NET assembly.");
     }
 
-    private static Type[] LoadTypes(string path)
-    {
-        try
-        {
-            return Assembly.LoadFrom(Path.GetFullPath(path)).GetTypes();
-        }
-        catch (Exception ex) when (ex is ReflectionTypeLoadException or FileNotFoundException && File.Exists(path))
-        {
-            throw new InvalidOperationException(
-                $"'{path}' depends on assemblies that are not next to it: publish its project, or read the project instead.", ex);
-        }
-    }
-
-    private static bool IsPacket(Type type) => !type.IsAbstract && !type.IsInterface && !type.IsGenericType
-        && FindAttribute(type, NalixAttributes.Packet) is not null;
-
-    private static ushort ReadOpcode(Type type)
-    {
-        object? attribute = FindAttribute(type, NalixAttributes.PacketOpcode)?.ConstructorArguments.FirstOrDefault().Value;
-        return OpcodeConvention.Choose(OpcodeConvention.MemberNames
-            .Select(name => type.GetProperty(name, AnyStatic)?.GetValue(null) ?? type.GetField(name, AnyStatic)?.GetValue(null))
-            .Prepend(attribute));
-    }
-
-    private static IEnumerable<ContractMember> ReadMembers(Type type)
-    {
-        for (Type? current = type; current is not null && current != typeof(object); current = current.BaseType)
-        {
-            foreach (MemberInfo member in current.GetMembers(DeclaredInstance))
-            {
-                Type? memberType = member switch
-                {
-                    FieldInfo field => field.FieldType,
-                    PropertyInfo property => property.PropertyType,
-                    _ => null
-                };
-                if (memberType is null || FindAttribute(member, NalixAttributes.SerializeIgnore) is not null)
-                {
-                    continue;
-                }
-
-                CustomAttributeData? header = FindAttribute(member, NalixAttributes.SerializeHeader);
-                if ((header ?? FindAttribute(member, NalixAttributes.SerializeOrder)) is { } attribute)
-                {
-                    int order = attribute.ConstructorArguments is [{ Value: int value }, ..] ? value : 0;
-                    yield return new ContractMember(member.Name, Describe(memberType), order, header is not null);
-                }
-            }
-        }
-    }
-
-    private static CustomAttributeData? FindAttribute(MemberInfo member, string attribute)
-        => member.CustomAttributes.FirstOrDefault(a => NalixAttributes.Is(a.AttributeType.Name, attribute));
+    private static IEnumerable<INamedTypeSymbol> TypesIn(INamespaceOrTypeSymbol container) => container.GetMembers()
+        .OfType<INamespaceOrTypeSymbol>()
+        .SelectMany(member => member is INamedTypeSymbol type ? TypesIn(type).Prepend(type) : TypesIn(member));
 }
