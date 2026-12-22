@@ -25,15 +25,17 @@ pub mod environment;
 pub mod ffi;
 pub mod sdk;
 
+pub use abstractions::networking::message::{PacketMessage, StreamMessage};
 pub use abstractions::networking::packets::{flags, priority, Packet, PacketHeader};
 pub use abstractions::networking::protocols::{
     ControlFlags, ControlType, ProtocolAdvice, ProtocolOpCode, ProtocolReason,
 };
 pub use abstractions::security::CipherSuiteType;
 pub use abstractions::status::{NalixError, Result, StatusCode, StatusDetails};
-pub use sdk::options::{RequestOptions, SessionOptions};
+pub use sdk::options::{CollectOptions, RequestOptions, SessionOptions, StreamOptions};
 pub use sdk::transport::{
-    ConnectOutcome, ConnectivityState, HandshakeResult, Session, SessionState, Subscription, TimeSyncResult,
+    ConnectOutcome, ConnectivityState, HandshakeResult, PacketChannel, PacketStream, Session, SessionState, StreamPart,
+    Subscription, TimeSyncResult,
 };
 
 /// The Nalix release whose wire protocol this crate implements.

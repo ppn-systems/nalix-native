@@ -46,7 +46,7 @@ pub unsafe extern "C" fn nalix_config_init(config: *mut NalixConfig, url: *const
         struct_size: size_of::<NalixConfig>(),
         url,
         server_public_key: ptr::null(),
-        subprotocol: ptr::null(),
+        subprotocol: c"nalix.v1".as_ptr(),
         max_message_size: o.max_message_size,
         compression_threshold: o.compression_threshold.unwrap_or(0),
         connect_timeout_ms: ms(o.connect_timeout),

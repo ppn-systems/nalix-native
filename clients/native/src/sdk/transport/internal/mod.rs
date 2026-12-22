@@ -3,6 +3,7 @@ pub mod core;
 pub mod event_dispatcher;
 pub mod frame_transport;
 pub mod keep_alive;
+pub mod packet_routes;
 pub mod pending_requests;
 pub mod reconnect;
 pub mod socket;

@@ -70,7 +70,7 @@ typedef struct nalix_config {
     size_t struct_size;               /* set by nalix_config_init() */
     const char* url;                  /* wss://host[:port]/path, ws://host[:port]/path or tcp://host:port */
     const uint8_t* server_public_key; /* 32 bytes, or NULL to trust the key on first use */
-    const char* subprotocol;          /* WebSocket subprotocol, or NULL */
+    const char* subprotocol;          /* WebSocket subprotocol, "nalix.v1" by default; NULL for none */
     size_t max_message_size;
     size_t compression_threshold;
     uint32_t connect_timeout_ms;
@@ -151,6 +151,28 @@ nalix_status_t nalix_session_request(nalix_session_t* session, uint16_t opcode, 
                                      size_t payload_len, uint32_t timeout_ms, nalix_packet_t* reply);
 void nalix_packet_free(nalix_packet_t* packet);
 
+/*
+ * A request that many packets answer:
+ *
+ *   nalix_stream_t* stream;
+ *   nalix_session_stream(session, 0x0210, data, size, 10000, &stream);
+ *   while (nalix_stream_next(stream, &packet) == NALIX_OK) {
+ *       bool last = read_item(&packet);
+ *       nalix_packet_free(&packet);
+ *       if (last) break;
+ *   }
+ *   nalix_stream_close(stream);
+ *
+ * nalix_stream_next() waits for a packet, at most inactivity_timeout_ms when that is not 0, and fails with the reason
+ * when the server rejects the request or the connection ends. Your protocol says which packet is the last one. A
+ * stream is used by one thread at a time and may be closed before or after its session.
+ */
+typedef struct nalix_stream nalix_stream_t;
+nalix_status_t nalix_session_stream(nalix_session_t* session, uint16_t opcode, const uint8_t* payload,
+                                    size_t payload_len, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
+nalix_status_t nalix_stream_next(nalix_stream_t* stream, nalix_packet_t* packet);
+void nalix_stream_close(nalix_stream_t* stream);
+
 nalix_status_t nalix_session_ping(nalix_session_t* session, uint32_t timeout_ms, uint64_t* round_trip_us);
 /* offset_ms: how far the server clock is ahead. */
 nalix_status_t nalix_session_sync_time(nalix_session_t* session, uint32_t timeout_ms, double* offset_ms);
@@ -169,6 +191,8 @@ typedef void (*nalix_ready_callback)(void* user_data);
 /* Packets that answer no request. */
 nalix_status_t nalix_session_on_packet(nalix_session_t* session, nalix_packet_callback callback, void* user_data);
 nalix_status_t nalix_session_on_state(nalix_session_t* session, nalix_state_callback callback, void* user_data);
+/* A connection ended, with the reason; NALIX_CANCELLED when it was asked for. */
+nalix_status_t nalix_session_on_disconnected(nalix_session_t* session, nalix_error_callback callback, void* user_data);
 /* Inbound frames that were dropped: undecodable or replayed. */
 nalix_status_t nalix_session_on_error(nalix_session_t* session, nalix_error_callback callback, void* user_data);
 /* The session became authenticated: by handshake, resume or a completed reconnect. */

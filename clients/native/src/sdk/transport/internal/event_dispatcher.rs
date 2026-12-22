@@ -12,6 +12,8 @@ use crate::sdk::transport::ConnectivityState;
 pub enum Event {
     Packet(Packet),
     State(ConnectivityState),
+    /// The connection ended, on request or not.
+    Disconnected(NalixError),
     /// An inbound frame was dropped.
     Error(NalixError),
     /// The session became authenticated.

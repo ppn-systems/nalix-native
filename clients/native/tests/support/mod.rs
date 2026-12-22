@@ -1,6 +1,8 @@
 //! A small Nalix host over TCP for the failure cases a real host does not produce on demand. The happy path is also
 //! tested against a real one, see `interop.rs`.
 
+#![allow(dead_code)] // no test file uses all of it
+
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -34,6 +36,16 @@ pub const REPLAY: u16 = 0x0305;
 /// The answer is corrupted on the way.
 pub const CORRUPT: u16 = 0x0306;
 pub const PUSH: u16 = 0x0400;
+/// Answered by as many packets as the first payload byte says, numbered from 0, then a PUSH.
+pub const COUNT: u16 = 0x0307;
+/// Answered by COUNT 0, a HEADER, ITEM 0 1 2 and COUNT 1.
+pub const COMPOSITE: u16 = 0x0308;
+pub const HEADER: u16 = 0x0309;
+pub const ITEM: u16 = 0x030A;
+/// Refused without a chance to retry.
+pub const REFUSED: u16 = 0x030B;
+/// Never completed the first time: one packet, then silence. Afterwards as COUNT 3.
+pub const STALLS_ONCE: u16 = 0x030C;
 
 #[derive(Default)]
 pub struct Behaviour {
@@ -239,6 +251,31 @@ impl Peer {
                     arg0: 0,
                     arg1: 30,
                     arg2: 4,
+                };
+                self.reply(p, ProtocolOpCode::SYSTEM_DIRECTIVE.0, &directive.to_payload(), encrypted);
+            }
+            COUNT => {
+                (0..p.payload[0]).for_each(|i| self.reply(p, COUNT, &[i], encrypted));
+                self.reply(&Packet::default(), PUSH, &[9], encrypted);
+            }
+            STALLS_ONCE => {
+                let first = self.shared.refused.lock().unwrap().insert(0);
+                (0..if first { 1 } else { 3 }).for_each(|i| self.reply(p, STALLS_ONCE, &[i], encrypted));
+            }
+            COMPOSITE => {
+                for (opcode, value) in [(COUNT, 0), (HEADER, 7), (ITEM, 0), (ITEM, 1), (ITEM, 2), (COUNT, 1)] {
+                    self.reply(p, opcode, &[value], encrypted);
+                }
+            }
+            REFUSED => {
+                let directive = Directive {
+                    control_type: ControlType::FAIL,
+                    reason: ProtocolReason::FORBIDDEN,
+                    advice: ProtocolAdvice::DO_NOT_RETRY,
+                    flags: ControlFlags::NONE,
+                    arg0: u32::from(REFUSED),
+                    arg1: 0,
+                    arg2: 0,
                 };
                 self.reply(p, ProtocolOpCode::SYSTEM_DIRECTIVE.0, &directive.to_payload(), encrypted);
             }

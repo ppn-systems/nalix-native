@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define ECHO 0x7201
+#define COUNT 0x7202
 
 static int failures = 0;
 
@@ -25,6 +26,10 @@ static int failures = 0;
 
 static void count_state(int32_t state, void* user_data) {
     ((int*)user_data)[state]++;
+}
+
+static void count_disconnect(const nalix_error_t* error, void* user_data) {
+    if (error->code == NALIX_CANCELLED) (*(int*)user_data)++;
 }
 
 static void ignore_packet(const nalix_packet_t* packet, void* user_data) {
@@ -46,7 +51,32 @@ static void echo(nalix_session_t* session, size_t size) {
     free(payload);
 }
 
+/* The host answers with `n` packets: int32 number, bool last. */
+static void stream(nalix_session_t* session, uint8_t n) {
+    uint8_t payload[5] = {0};
+    nalix_stream_t* items = NULL;
+    nalix_packet_t packet;
+    uint8_t seen = 0;
+    bool last = false;
+    payload[0] = n;
+    CHECK(nalix_session_stream(session, COUNT, payload, sizeof payload, 5000, &items) == NALIX_OK);
+    while (!last && nalix_stream_next(items, &packet) == NALIX_OK) {
+        CHECK(packet.payload_len == 5 && packet.payload[0] == seen);
+        seen++;
+        last = packet.payload[4] == 1;
+        nalix_packet_free(&packet);
+    }
+    CHECK(last && seen == n);
+    nalix_stream_close(items);
+
+    CHECK(nalix_session_stream(session, 0x7F00, NULL, 0, 200, &items) == NALIX_OK);
+    CHECK(nalix_stream_next(items, &packet) != NALIX_OK && packet.payload_len == 0);
+    CHECK(nalix_stream_next(items, &packet) == NALIX_FAILED_PRECONDITION);
+    nalix_stream_close(items);
+}
+
 static void offline(void) {
+    nalix_stream_t* items = NULL;
     nalix_config_t config;
     nalix_session_t* session = NULL;
     nalix_error_t error;
@@ -66,6 +96,10 @@ static void offline(void) {
     CHECK(nalix_session_on_state(session, count_state, states) == NALIX_OK);
     CHECK(nalix_session_on_packet(session, NULL, NULL) == NALIX_INVALID_ARGUMENT);
     CHECK(nalix_session_send(session, 1, NULL, 0, NULL) == NALIX_UNAVAILABLE);
+    CHECK(nalix_session_stream(session, 1, NULL, 0, 0, &items) == NALIX_UNAVAILABLE && items == NULL);
+    CHECK(nalix_stream_next(NULL, NULL) == NALIX_INVALID_ARGUMENT);
+    nalix_stream_close(NULL);
+    CHECK(strcmp(config.subprotocol, "nalix.v1") == 0);
     CHECK(nalix_session_send(session, 1, NULL, 5, NULL) == NALIX_INVALID_ARGUMENT);
     CHECK(nalix_session_connect_with_resume(session, NULL) == NALIX_UNAVAILABLE);
     nalix_last_error(&error);
@@ -83,18 +117,22 @@ static void online(const char* url) {
     uint64_t round_trip = 0;
     double offset = 1e9;
     bool resumed = true;
+    int disconnects = 0;
     int states[5] = {0};
 
     nalix_config_init(&config, url);
     CHECK(nalix_session_create(&config, &session) == NALIX_OK);
     CHECK(nalix_session_on_state(session, count_state, states) == NALIX_OK);
     CHECK(nalix_session_on_packet(session, ignore_packet, NULL) == NALIX_OK);
+    CHECK(nalix_session_on_disconnected(session, count_disconnect, &disconnects) == NALIX_OK);
     CHECK(nalix_session_connect_with_resume(session, &resumed) == NALIX_OK && !resumed);
     CHECK(nalix_session_is_encrypted(session));
     CHECK(nalix_session_trusted_server_key(session, key));
 
     echo(session, 5);
     echo(session, 100000);
+    stream(session, 1);
+    stream(session, 100);
     CHECK(nalix_session_ping(session, 0, &round_trip) == NALIX_OK && round_trip > 0);
     CHECK(nalix_session_sync_time(session, 0, &offset) == NALIX_OK && offset < 5000 && offset > -5000);
     CHECK(nalix_session_rekey(session, 0) == NALIX_OK);
@@ -107,6 +145,7 @@ static void online(const char* url) {
     echo(session, 5);
     nalix_session_destroy(session);
     CHECK(states[NALIX_STATE_READY] == 2);
+    CHECK(disconnects >= 1);
     CHECK(states[NALIX_STATE_SHUTDOWN] >= 1);
 
     /* A pinned key: the right one works, a wrong one is refused. */

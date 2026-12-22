@@ -34,7 +34,7 @@ impl UserData {
 }
 
 /// Runs `call` with the session behind `handle`.
-unsafe fn with(handle: *const NalixSession, call: impl FnOnce(&Session) -> Result<()>) -> i32 {
+pub(super) unsafe fn with(handle: *const NalixSession, call: impl FnOnce(&Session) -> Result<()>) -> i32 {
     guard(|| match unsafe { handle.as_ref() } {
         Some(handle) => call(&handle.session),
         None => Err(invalid("session is NULL")),
@@ -263,6 +263,24 @@ pub unsafe extern "C" fn nalix_session_on_state(
         with(session, |s| {
             let callback = callback.ok_or_else(|| invalid("callback is NULL"))?;
             s.on_state_change(move |state| callback(state as i32, data.get())).detach();
+            Ok(())
+        })
+    }
+}
+
+/// # Safety
+/// As `nalix_session_on_packet`.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_on_disconnected(
+    session: *const NalixSession,
+    callback: Option<ErrorCallback>,
+    user_data: *mut c_void,
+) -> i32 {
+    let data = UserData(user_data);
+    unsafe {
+        with(session, |s| {
+            let callback = callback.ok_or_else(|| invalid("callback is NULL"))?;
+            s.on_disconnected(move |error| callback(&NalixErrorInfo::from(error), data.get())).detach();
             Ok(())
         })
     }

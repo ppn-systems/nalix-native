@@ -7,11 +7,13 @@ mod config;
 mod error;
 mod packet;
 mod session;
+mod stream;
 
 pub use config::*;
 pub use error::*;
 pub use packet::*;
 pub use session::*;
+pub use stream::*;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;

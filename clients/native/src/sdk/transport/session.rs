@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::extensions::channel::{self, PacketChannel};
 use super::extensions::handshake::{self, HandshakeResult};
 use super::extensions::resume::{self, ConnectOutcome};
+use super::extensions::stream::{self, PacketStream, StreamPart, StreamShape};
 use super::extensions::time_sync::{self, TimeSyncResult};
 use super::extensions::{key_rotation, request};
 use super::internal::core::Core;
@@ -13,7 +15,7 @@ use crate::abstractions::networking::protocols::{ControlType, ProtocolReason};
 use crate::abstractions::security::CipherSuiteType;
 use crate::abstractions::status::{NalixError, Result};
 use crate::codec::protocol_frames::ControlMessage;
-use crate::sdk::options::{RequestOptions, SessionOptions};
+use crate::sdk::options::{CollectOptions, RequestOptions, SessionOptions, StreamOptions};
 
 /// A client session. Calls block; clones share the session and may be used from any thread, so concurrent requests are
 /// a matter of threads. Dropping the last clone closes the connection.
@@ -21,7 +23,7 @@ use crate::sdk::options::{RequestOptions, SessionOptions};
 /// Counterpart of Nalix.SDK.Transport.TransportSession.
 #[derive(Clone)]
 pub struct Session {
-    core: Arc<Core>,
+    pub(super) core: Arc<Core>,
 }
 
 impl Session {
@@ -73,7 +75,7 @@ impl Session {
 
     /// Tells the server the reason, then disconnects.
     pub fn disconnect_gracefully(&self, reason: ProtocolReason) {
-        let _ = self.send(&ControlMessage::new(ControlType::DISCONNECT, reason).to_packet());
+        let _ = self.send_control(ControlType::DISCONNECT, reason);
         self.disconnect();
     }
 
@@ -99,9 +101,80 @@ impl Session {
         Ok(packet.header.sequence_id)
     }
 
+    /// [`send`](Self::send) with a say in whether the packet is encrypted.
+    pub fn send_with(&self, packet: &Packet, encrypt: bool) -> Result<u16> {
+        let packet = self.core.stamp(packet);
+        self.core.transmit(&packet, Some(encrypt), |_| {})?;
+        Ok(packet.header.sequence_id)
+    }
+
+    /// Sends a SYSTEM_CONTROL frame, unencrypted as the protocol wants it.
+    pub fn send_control(&self, control_type: ControlType, reason: ProtocolReason) -> Result<u16> {
+        self.send_with(&ControlMessage::new(control_type, reason).to_packet(), false)
+    }
+
     /// Sends a packet and waits for the reply with the same sequence id.
     pub fn request(&self, packet: &Packet, options: &RequestOptions) -> Result<Packet> {
-        request::request(&self.core, packet, options)
+        request::request(&self.core, packet, options, None)
+    }
+
+    /// Sends a packet and waits for the first one `matches` accepts, for replies that do not echo the sequence id.
+    pub fn request_matching(
+        &self,
+        packet: &Packet,
+        options: &RequestOptions,
+        matches: impl Fn(&Packet) -> bool + Send + Sync + 'static,
+    ) -> Result<Packet> {
+        request::request(&self.core, packet, options, Some(Arc::new(matches)))
+    }
+
+    /// Sends a request that many packets answer. `is_end` tells the last one, which is delivered too.
+    pub fn stream(
+        &self,
+        packet: &Packet,
+        options: &StreamOptions,
+        is_end: impl Fn(&Packet) -> bool + Send + 'static,
+    ) -> Result<PacketStream> {
+        stream::stream(&self.core, packet, options, StreamShape { opcode: None, decode: Ok, is_end: Box::new(is_end) })
+    }
+
+    /// Receives a whole [`stream`](Self::stream) and asks again when it did not complete in time. For requests that
+    /// may be repeated.
+    pub fn collect_stream(
+        &self,
+        packet: &Packet,
+        options: &CollectOptions,
+        is_end: impl Fn(&Packet) -> bool + Send + Sync + 'static,
+    ) -> Result<Vec<Packet>> {
+        let is_end = Arc::new(is_end);
+        stream::collect(&self.core, packet, options, || {
+            let is_end = is_end.clone();
+            StreamShape { opcode: None, decode: Ok, is_end: Box::new(move |p| is_end(p)) }
+        })
+    }
+
+    /// Sends a request that is answered by a header packet and one stream per entry of `parts`. The header and every
+    /// stream get `timeout` of their own.
+    pub fn request_with_streams(
+        &self,
+        packet: &Packet,
+        header_opcode: u16,
+        parts: &[StreamPart<'_>],
+        timeout: Duration,
+    ) -> Result<(Packet, Vec<Vec<Packet>>)> {
+        stream::request_with_streams(&self.core, packet, header_opcode, parts, timeout)
+    }
+
+    /// Waits for a packet that answers no request. One that arrives before the call is missed; use a
+    /// [`channel`](Self::channel) opened beforehand if that can happen.
+    pub fn wait_for(&self, matches: impl Fn(&Packet) -> bool + Send + 'static, timeout: Duration) -> Result<Packet> {
+        channel::wait_for(&self.core, matches, timeout)
+    }
+
+    /// Queues packets with this opcode that answer no request, for reading on a thread of your choice. When `capacity`
+    /// packets are waiting the oldest is dropped; None sets no limit.
+    pub fn channel(&self, opcode: u16, capacity: Option<usize>) -> PacketChannel {
+        channel::channel(&self.core, opcode, capacity, Ok)
     }
 
     // ---- Protocol ----
@@ -140,6 +213,26 @@ impl Session {
         self.on_packet(move |packet| {
             if packet.opcode() == opcode {
                 callback(packet);
+            }
+        })
+    }
+
+    /// The next packet with this opcode that answers no request.
+    pub fn once(&self, opcode: u16, callback: impl FnOnce(&Packet) + Send + 'static) -> Subscription {
+        let callback = Mutex::new(Some(callback));
+        self.on(opcode, move |packet| {
+            let callback = callback.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(callback) = callback {
+                callback(packet);
+            }
+        })
+    }
+
+    /// A connection ended, with the reason; CANCELLED when it was asked for. Failed attempts to connect do not count.
+    pub fn on_disconnected(&self, callback: impl Fn(&NalixError) + Send + Sync + 'static) -> Subscription {
+        self.core.events.subscribe(move |event| {
+            if let Event::Disconnected(error) = event {
+                callback(error);
             }
         })
     }

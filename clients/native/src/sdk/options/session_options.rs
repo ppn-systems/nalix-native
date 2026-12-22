@@ -4,6 +4,9 @@ use std::time::Duration;
 use crate::abstractions::status::Result;
 use crate::sdk::transport::Session;
 
+/// The WebSocket subprotocol Nalix hosts are set up with.
+pub const DEFAULT_SUBPROTOCOL: &str = "nalix.v1";
+
 /// Receives a server static key that was trusted on first use.
 pub type ServerKeyCallback = Arc<dyn Fn(&[u8; 32]) + Send + Sync>;
 /// Runs during an automatic reconnect, on its thread. An error counts as a failed attempt.
@@ -24,7 +27,7 @@ pub struct SessionOptions {
     pub request_timeout: Duration,
     /// Largest frame sent or accepted, header included.
     pub max_message_size: usize,
-    /// WebSocket subprotocol to request.
+    /// WebSocket subprotocol to request, [`DEFAULT_SUBPROTOCOL`] unless changed. Hosts without one are accepted too.
     pub subprotocol: Option<String>,
     /// DER certificates to trust for `wss://` besides the public ones.
     pub extra_root_certificates: Vec<Vec<u8>>,
@@ -62,19 +65,19 @@ impl SessionOptions {
             server_public_key: None,
             allow_tofu: true,
             on_server_key_trusted: None,
-            connect_timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(30),
             request_timeout: Duration::from_secs(5),
             max_message_size: 1024 * 1024,
-            subprotocol: None,
+            subprotocol: Some(DEFAULT_SUBPROTOCOL.to_owned()),
             extra_root_certificates: Vec::new(),
             compression_threshold: Some(512),
             resume_enabled: true,
             resume_timeout: Duration::from_secs(3),
             resume_fallback_to_handshake: true,
             auto_reconnect: false,
-            reconnect_interval: Duration::from_secs(2),
+            reconnect_interval: Duration::from_millis(500),
             max_reconnect_delay: Duration::from_secs(30),
-            max_reconnect_attempts: 5,
+            max_reconnect_attempts: 0,
             on_resumed: None,
             on_reauthenticate: None,
             keep_alive_interval: None,

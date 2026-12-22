@@ -3,6 +3,7 @@ use std::net::TcpStream;
 use std::time::Instant;
 
 use tungstenite::client::{client_with_config, IntoClientRequest};
+use tungstenite::error::{ProtocolError, SubProtocolError};
 use tungstenite::http::HeaderValue;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, WebSocketConfig};
@@ -73,9 +74,28 @@ pub struct WebSocketTransport {
 
 impl WebSocketTransport {
     pub fn connect(options: &SessionOptions, host: &str, port: u16, tls: bool, deadline: Instant) -> Result<Self> {
+        let requested = options.subprotocol.as_deref().filter(|p| !p.trim().is_empty());
+        match Self::open(options, requested, host, port, tls, deadline)? {
+            Some(transport) => Ok(transport),
+            // The host has no subprotocol. RFC 6455 allows that answer and .NET clients accept it, but the library
+            // does not, so ask again without one.
+            None => Self::open(options, None, host, port, tls, deadline)?
+                .ok_or_else(|| NalixError::new(StatusCode::Internal, "Subprotocol negotiation failed")),
+        }
+    }
+
+    /// None means that the host did not answer the request for a subprotocol.
+    fn open(
+        options: &SessionOptions,
+        subprotocol: Option<&str>,
+        host: &str,
+        port: u16,
+        tls: bool,
+        deadline: Instant,
+    ) -> Result<Option<Self>> {
         let invalid = |e: &dyn std::fmt::Display| NalixError::new(StatusCode::InvalidArgument, e.to_string());
         let mut request = options.url.as_str().into_client_request().map_err(|e| invalid(&e))?;
-        if let Some(subprotocol) = &options.subprotocol {
+        if let Some(subprotocol) = subprotocol {
             let value = HeaderValue::from_str(subprotocol).map_err(|e| invalid(&e))?;
             request.headers_mut().insert("Sec-WebSocket-Protocol", value);
         }
@@ -87,12 +107,16 @@ impl WebSocketTransport {
             max_frame_size: Some(options.max_message_size),
             ..Default::default()
         };
-        let (mut ws, _) = client_with_config(request, stream, Some(config)).map_err(|e| match e {
-            HandshakeError::Failure(e) => ws_error("WebSocket handshake failed", e),
-            HandshakeError::Interrupted(_) => super::socket::timed_out(),
-        })?;
+        let mut ws = match client_with_config(request, stream, Some(config)) {
+            Ok((ws, _)) => ws,
+            Err(HandshakeError::Failure(WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(
+                SubProtocolError::NoSubProtocol,
+            )))) => return Ok(None),
+            Err(HandshakeError::Failure(e)) => return Err(ws_error("WebSocket handshake failed", e)),
+            Err(HandshakeError::Interrupted(_)) => return Err(super::socket::timed_out()),
+        };
         ws.get_mut().socket_mut().set_nonblocking()?;
-        Ok(Self { ws })
+        Ok(Some(Self { ws }))
     }
 }
 

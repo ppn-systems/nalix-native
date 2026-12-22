@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::connection::{Connection, ConnectionHandler};
 use super::event_dispatcher::{Event, EventDispatcher};
+use super::packet_routes::PacketRoutes;
 use super::pending_requests::{PendingRequests, Predicate};
 use super::{frame_transport, keep_alive, reconnect};
 use crate::abstractions::networking::packets::{Packet, PacketHeader};
@@ -94,10 +95,11 @@ impl Signal {
 ///
 /// Everything mutable sits behind one lock. Encoding and queueing a frame happen under it, so envelope sequence numbers
 /// leave in order and a key switch falls exactly between two frames. No callback runs while it is held. The pending
-/// requests have their own lock, which is only ever taken after this one.
+/// requests and the routes have their own locks, which are only ever taken after this one.
 pub struct Core {
     pub options: SessionOptions,
     pub events: EventDispatcher,
+    pub routes: Arc<PacketRoutes>,
     pending: PendingRequests,
     signal: Arc<Signal>,
     connecting: Mutex<()>,
@@ -121,6 +123,7 @@ impl Core {
         Ok(Arc::new_cyclic(|this| Self {
             options,
             events,
+            routes: Arc::default(),
             pending: PendingRequests::default(),
             signal: Arc::new(Signal { shared: Mutex::new(shared), changed: Condvar::new() }),
             connecting: Mutex::new(()),
@@ -222,9 +225,11 @@ impl Core {
             let link = shared.link.take();
             self.set_connectivity(&mut shared, ConnectivityState::Shutdown);
             // Under the lock: afterwards another thread may connect again and register requests that must live.
-            self.pending.fail_all(
-                &NalixError::new(StatusCode::Cancelled, "Disconnected").with_reason(ProtocolReason::CANCELLED),
-            );
+            let error = disconnected();
+            self.fail_waiting(&error);
+            if link.is_some() {
+                self.events.emit(Event::Disconnected(error));
+            }
             link
         };
         if let Some(link) = link {
@@ -255,8 +260,9 @@ impl Core {
             }
             let lost = shared.link.take();
             self.set_connectivity(&mut shared, ConnectivityState::TransientFailure);
-            self.pending.fail_all(&error); // under the lock, as in disconnect()
-                                           // A drop during a recovery makes the running attempt fail; it must not start a second recovery.
+            self.fail_waiting(&error); // under the lock, as in disconnect()
+            self.events.emit(Event::Disconnected(error));
+            // A drop during a recovery makes the running attempt fail; it must not start a second recovery.
             let recover = self.options.auto_reconnect && shared.recovery.is_none();
             if recover {
                 shared.recovery = Some(Recovery { thread: None });
@@ -268,6 +274,11 @@ impl Core {
         if let (Some(epoch), Some(core)) = (recover, self.this.upgrade()) {
             reconnect::start(&core, epoch);
         }
+    }
+
+    fn fail_waiting(&self, error: &NalixError) {
+        self.pending.fail_all(error);
+        self.routes.fail_all(error);
     }
 
     /// Drops the connection of a failed reconnect attempt.
@@ -421,7 +432,8 @@ impl Core {
             Err(dropped) => {
                 if let Some(sequence_id) = dropped.answers {
                     // The caller learns why its reply was unusable instead of running into the timeout.
-                    self.pending.fail(sequence_id, |_| true, dropped.error.clone());
+                    let _ = self.pending.fail(sequence_id, |_| true, dropped.error.clone())
+                        || self.routes.fail(sequence_id, |_| true, &dropped.error);
                 }
                 self.events.emit(Event::Error(dropped.error));
             }
@@ -432,14 +444,24 @@ impl Core {
         if Directive::is_directive(&packet) {
             if let Ok(directive) = Directive::from_packet(&packet) {
                 let refuses = |opcode| directive.rejects(opcode);
-                if self.pending.fail(packet.header.sequence_id, refuses, directive.to_error()) {
+                let (sequence_id, error) = (packet.header.sequence_id, directive.to_error());
+                if self.pending.fail(sequence_id, refuses, error.clone())
+                    || self.routes.fail(sequence_id, refuses, &error)
+                {
                     return;
                 }
             }
         }
-        if let Err(packet) = self.pending.resolve(packet) {
+        if let Some(packet) = self.pending.resolve(packet).err().and_then(|p| self.routes.deliver(p)) {
             self.events.emit(Event::Packet(packet));
         }
+    }
+}
+
+impl Drop for Core {
+    /// Channels and streams may outlive the session; they must not wait for it for ever.
+    fn drop(&mut self) {
+        self.routes.fail_all(&disconnected());
     }
 }
 
@@ -495,6 +517,10 @@ impl Exchange {
     pub fn plaintext(timeout: Duration, predicate: impl Fn(&Packet) -> bool + Send + 'static) -> Self {
         Self { encrypt: Some(false), predicate: Some(Box::new(predicate)), ..Self::new(timeout) }
     }
+}
+
+fn disconnected() -> NalixError {
+    NalixError::new(StatusCode::Cancelled, "Disconnected").with_reason(ProtocolReason::CANCELLED)
 }
 
 fn not_connected() -> NalixError {

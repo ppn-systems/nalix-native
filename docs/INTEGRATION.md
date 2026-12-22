@@ -159,7 +159,7 @@ The generated code only converts packets. To talk to a host, use a client SDK, w
 | Browsers, Node.js | [`clients/ts`](../clients/ts): `@ppnsys/nalix-sdk` |
 | Microcontrollers | None. The generated code works there, but the session has to be written by hand. |
 
-A generated packet, header included, is what these SDKs send and deliver as a packet.
+A generated packet, header included, is what these SDKs send and deliver as a packet. Both also take the generated types directly, for requests, streams and pushes: see their READMEs.
 
 ---
 

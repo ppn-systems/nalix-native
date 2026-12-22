@@ -19,6 +19,7 @@ await using NetworkApplication app = NetworkApplication.CreateBuilder()
     .UseTimeSync()
     .UseSessions()
     .MapHandlers(typeof(EchoHandlers))
+    .MapHandlers(typeof(CountHandlers))
     .MapTcp<DefaultProtocol>().OnPort(tcpPort).Bind()
     .MapWebSocket<DefaultProtocol>().OnPort(webSocketPort).WithPath("/ws").Bind()
     .Build();

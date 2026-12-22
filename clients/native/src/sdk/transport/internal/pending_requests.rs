@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
+use crate::codec::protocol_frames::Directive;
+use crate::sdk::transport::internal::packet_routes::call_filter;
 
 /// Decides whether a packet answers a request, in place of the match by sequence id.
 pub type Predicate = Box<dyn Fn(&Packet) -> bool + Send>;
@@ -19,8 +21,12 @@ struct Waiter {
 impl Waiter {
     fn is_answered_by(&self, packet: &Packet) -> bool {
         match &self.predicate {
-            Some(predicate) => predicate(packet),
-            None => self.sequence_id == packet.header.sequence_id,
+            Some(predicate) => call_filter(predicate, packet),
+            // A directive with this sequence id is a verdict on the request, not its reply.
+            None => {
+                self.sequence_id == packet.header.sequence_id
+                    && (!Directive::is_directive(packet) || self.opcode == packet.opcode())
+            }
         }
     }
 }

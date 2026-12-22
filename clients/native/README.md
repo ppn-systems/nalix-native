@@ -13,7 +13,10 @@ Protocol fixes therefore reach every language at once. Browsers and Node.js use 
 | Transports | `tcp://`, `ws://`, `wss://` (rustls; no OpenSSL needed) |
 | Security | X25519 handshake, pinned key or trust on first use, proof of work, ChaCha20/Salsa20-Poly1305, replay window |
 | Session | resume, rekey, cipher update, ping, time sync, keep-alive, auto-reconnect with re-authentication hooks |
-| Requests | concurrent, retries, deadline, server retry hints |
+| Requests | concurrent, retries, deadline, server retry hints, matching by content |
+| Many replies | streams, whole streams with a retry, a header with several streams |
+| Pushes | callbacks, queued channels, waiting for one packet |
+| Messages | the types NXProto generates, in place of raw packets |
 
 It needs an operating system with sockets and threads. Bare-metal and RTOS targets are not supported.
 
@@ -34,6 +37,45 @@ session.disconnect();
 ```
 
 Calls block. `Session` is cheap to clone and usable from any thread, so parallel requests need no async runtime.
+
+### Messages
+
+Name the types NXProto generated once, and sessions send and return them:
+
+```rust
+nalix::packet_messages!(LoginRequest, LoginReply, ChatMessage, HistoryQuery);
+nalix::stream_messages!(HistoryItem); // has is_end_of_stream
+
+let reply: LoginReply = session.request_message(&login, &RequestOptions::default())?;
+session.on_message(|chat: &ChatMessage| println!("{}", chat.text)).detach();
+
+for item in session.stream_messages::<HistoryItem>(&query, &StreamOptions::default())? {
+    println!("{:?}", item?);
+}
+```
+
+### Coming from the C# SDK
+
+| `Nalix.SDK` | here, for messages | here, for raw packets |
+| :--- | :--- | :--- |
+| `SendAsync` | `send_message` | `send`, `send_with` |
+| `RequestAsync<T>` | `request_message` | `request`, `request_matching` |
+| `StreamAsync` | `stream_messages` | `stream` |
+| `CollectStreamAsync` | `collect_messages` | `collect_stream` |
+| `RequestWithStreamAsync` | `request_with_stream` | `request_with_streams` |
+| `SubscribeChannel` | `message_channel` | `channel` |
+| `AwaitPacketAsync` | `wait_for_message` | `wait_for` |
+| `On<T>`, `OnOnce` | `on_message` | `on`, `once` |
+| `SendControlAsync` | | `send_control` |
+| `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | | `on_state_change`, `on_disconnected`, `on_ready`, `on_error` |
+
+A channel's `try_receive` never blocks, so a game loop can read it every frame. Streams and channels end when the
+connection does. UDP is not supported yet.
+
+### WebSocket
+
+`ws://` and `wss://` addresses request the subprotocol `nalix.v1`, as the C# SDK does; change `subprotocol` if the host
+is set up with another. A host that has none is accepted.
 
 ## C and other languages
 
@@ -64,6 +106,8 @@ if (nalix_session_create(&config, &session) == NALIX_OK) {
     nalix_session_destroy(session);
 }
 ```
+
+A request that many packets answer is read with `nalix_session_stream` and `nalix_stream_next`; the header shows how.
 
 Payloads are the bytes after the 6-byte frame header. The codecs NXProto generates include that header.
 
