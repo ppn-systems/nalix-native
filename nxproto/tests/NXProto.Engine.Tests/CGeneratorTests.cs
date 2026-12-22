@@ -5,82 +5,38 @@ using NXProto.Core.Models;
 using NXProto.Engine.Generators.C;
 using Xunit;
 
-namespace NXProto.Tests;
+namespace NXProto.Engine.Tests;
 
 public sealed class CGeneratorTests
 {
     private readonly CGenerator _generator = new();
 
     [Fact]
-    public void Generate_ProducesExpectedFiles()
+    public void Generate_ProducesHeaderSourceAndTest() => Assert.Equal(
+        ["include/packets.h", "src/packets.c", "tests/packet_test.c"],
+        _generator.Generate([Packets.Create("Sample", 1)]).Select(f => f.RelativePath + f.FileName));
+
+    [Fact]
+    public void Header_DeclaresPacketsAndIsUsableFromCpp()
     {
-        PacketSchema packet = new(
-            Name: "TestMessage",
-            FullName: "Protocol.TestMessage",
-            OpCode: 0x0100,
-            Fields:
-            [
-                new FieldSchema("FieldA", "int", "int32_t", "i32", 0, false, 4, false, false, null)
-            ],
-            IsFixedSize: true,
-            FixedSize: 4);
+        string header = Packets.Generate(_generator, "packets.h", Packets.Create("Sample", 0x0101, ("Value", Packets.Int32)));
 
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
-
-        Assert.Equal(3, files.Count);
-        Assert.Contains(files, f => f.FileName == "packets.h");
-        Assert.Contains(files, f => f.FileName == "packets.c");
-        Assert.Contains(files, f => f.FileName == "packet_test.c");
+        Assert.Contains("extern \"C\" {", header, StringComparison.Ordinal);
+        Assert.Contains("#define PACKET_SAMPLE_OPCODE 0x0101U", header, StringComparison.Ordinal);
+        Assert.Contains("#define SAMPLE_SIZE 10", header, StringComparison.Ordinal);
+        Assert.Contains("    int32_t Value;", header, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Generate_HeaderContainsCppExternGuardAndPragmaPack()
+    public void Free_ExistsOnlyForPacketsThatOwnMemory()
     {
-        PacketSchema packet = new(
-            Name: "Sample",
-            FullName: "Protocol.Sample",
-            OpCode: 0x0101,
-            Fields:
-            [
-                new FieldSchema("Value", "uint", "uint32_t", "u32", 0, false, 4, false, false, null)
-            ],
-            IsFixedSize: true,
-            FixedSize: 4);
+        string header = Packets.Generate(_generator, "packets.h",
+            Packets.Create("Flat", 1, ("Value", Packets.Int32)),
+            Packets.Create("Lists", 2, ("Scores", new WireType.Sequence(Packets.Int32)), ("Tags", new WireType.Sequence(new WireType.Text()))));
 
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
-        GeneratedFile header = files.First(f => f.FileName == "packets.h");
-
-        Assert.Contains("#ifdef __cplusplus", header.Content, StringComparison.Ordinal);
-        Assert.Contains("extern \"C\" {", header.Content, StringComparison.Ordinal);
-        Assert.Contains("#pragma pack(push, 1)", header.Content, StringComparison.Ordinal);
-        Assert.Contains("#pragma pack(pop)", header.Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Generate_WithArrayFields_EmitsArrayStructuresAndFreeRoutines()
-    {
-        PacketSchema packet = new(
-            Name: "CollectionPacket",
-            FullName: "Protocol.CollectionPacket",
-            OpCode: 0x0103,
-            Fields:
-            [
-                new FieldSchema("Scores", "int[]", "Int32Array", "Vec<i32>", 0, false, 0, false, false, null),
-                new FieldSchema("Tags", "string[]", "StringArray", "Vec<Vec<u8>>", 1, false, 0, false, false, null)
-            ],
-            IsFixedSize: false,
-            FixedSize: 0);
-
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
-        GeneratedFile header = files.First(f => f.FileName == "packets.h");
-        GeneratedFile source = files.First(f => f.FileName == "packets.c");
-
-        Assert.Contains("Int32Array Scores;", header.Content, StringComparison.Ordinal);
-        Assert.Contains("StringArray Tags;", header.Content, StringComparison.Ordinal);
-        Assert.Contains("void collectionpacket_free(CollectionPacket* pkt);", header.Content, StringComparison.Ordinal);
-        Assert.Contains("void int32_array_free(Int32Array* arr)", source.Content, StringComparison.Ordinal);
-        Assert.Contains("void string_array_free(StringArray* arr)", source.Content, StringComparison.Ordinal);
-        Assert.Contains("int32_array_free(&pkt->Scores);", source.Content, StringComparison.Ordinal);
-        Assert.Contains("string_array_free(&pkt->Tags);", source.Content, StringComparison.Ordinal);
+        Assert.Contains("    Int32Array Scores;", header, StringComparison.Ordinal);
+        Assert.Contains("    StringArray Tags;", header, StringComparison.Ordinal);
+        Assert.Contains("void lists_free(Lists* pkt);", header, StringComparison.Ordinal);
+        Assert.DoesNotContain("flat_free", header, StringComparison.Ordinal);
     }
 }

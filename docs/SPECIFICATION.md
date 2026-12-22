@@ -27,13 +27,23 @@ A complete packet consists of a mandatory 6-byte header followed by zero or more
 | `3` | `Priority` | `uint8_t` / `u8` | 1 byte | - | Packet QoS delivery priority. |
 | `4..5` | `SequenceId` | `uint16_t` / `u16` | 2 bytes | Little-Endian | Packet tracking sequence counter. |
 
-The wire format does not transmit magic numbers or frame delimiters; framing and dispatching rely on `OpCode` and transport-level segment boundaries.
+### 1.3 Framing by Transport
+
+- **WebSocket:** one binary message carries one frame.
+- **TCP:** each frame follows its total length as `uint16` little-endian, which counts its own two bytes. Frames that do not fit are split into fragments with the `FRAGMENTED` flag.
+
+### 1.4 Compression and Encryption
+
+- A frame is compressed (LZ4 block, `COMPRESSED`) before it is encrypted (`ENCRYPTED`).
+- Hosts drop a compressed frame that inflates to more than 256 KiB without an answer. The SDKs send larger payloads uncompressed.
+- The six header bytes are authenticated together with the ciphertext.
+- Since Nalix 14.4.4, resuming a session requires a proof made with the session key. Older hosts refuse the resume and the SDKs fall back to a full handshake.
 
 ---
 
 ## 2. Type Mapping Contract
 
-To guarantee byte-level wire interoperability across .NET, C, and Rust, types map according to the following specifications:
+To guarantee byte-level wire interoperability across .NET, C, Rust, and TypeScript, types map according to the following specifications. The conformance tests in `nxproto/tests/NXProto.IntegrationTests` check every row against Nalix itself.
 
 ### 2.1 Primitive Integral Types
 
@@ -41,7 +51,7 @@ To guarantee byte-level wire interoperability across .NET, C, and Rust, types ma
 | :--- | :--- | :--- | :--- | :--- |
 | `byte` | `uint8_t` | `u8` | 1 | Unsigned 8-bit integer |
 | `sbyte` | `int8_t` | `i8` | 1 | Signed 8-bit two's complement integer |
-| `bool` | `uint8_t` | `u8` | 1 | `0x00` = false, `0x01` = true |
+| `bool` | `uint8_t` | `bool` | 1 | Written as `0x00` or `0x01`; any other value reads as true |
 | `char` | `uint16_t` | `u16` | 2 | UTF-16 code unit (little-endian) |
 | `short` | `int16_t` | `i16` | 2 | Signed 16-bit little-endian integer |
 | `ushort` | `uint16_t` | `u16` | 2 | Unsigned 16-bit little-endian integer |
@@ -59,7 +69,7 @@ To guarantee byte-level wire interoperability across .NET, C, and Rust, types ma
 | `Half` | `uint16_t` | `u16` | 2 | IEEE 754 half-precision float (16-bit) |
 | `float` | `float` | `f32` | 4 | IEEE 754 single-precision float (32-bit, little-endian) |
 | `double` | `double` | `f64` | 8 | IEEE 754 double-precision float (64-bit, little-endian) |
-| `decimal` | `Decimal` | `[u8; 16]` | 16 | 128-bit decimal (4 x int32 parts in little-endian order) |
+| `decimal` | `Decimal` | `[u8; 16]` | 16 | `int32` parts low, middle, high, flags (little-endian) |
 
 ### 2.3 Date, Time & Identifiers
 
@@ -69,8 +79,10 @@ To guarantee byte-level wire interoperability across .NET, C, and Rust, types ma
 | `TimeSpan` | `int64_t` | `i64` | 8 | 64-bit signed integer Ticks (little-endian) |
 | `DateOnly` | `int32_t` | `i32` | 4 | 32-bit signed integer day count (little-endian) |
 | `TimeOnly` | `int64_t` | `i64` | 8 | 64-bit signed integer Ticks (little-endian) |
-| `DateTimeOffset` | `DateTimeOffset` | `[u8; 16]` | 16 | 64-bit Ticks + 16-bit offset minutes |
-| `Guid` | `Guid` | `[u8; 16]` | 16 | 16-byte raw UUID / GUID binary |
+| `DateTimeOffset` | `DateTimeOffset` | `[u8; 16]` | 16 | UTC ticks (`int64`), offset in minutes (`int16`), 6 zero bytes |
+| `Guid` | `Guid` | `[u8; 16]` | 16 | Memory layout of a .NET `Guid`: the first three groups are little-endian |
+
+TypeScript uses `number` for integers of up to 32 bits and for floats, `bigint` for 64-bit integers, `boolean`, `string`, and `Uint8Array` for byte buffers and for all types of 16 bytes and more.
 
 ### 2.4 Enumerations
 Enumerations are serialized using the size and signedness of their underlying primitive type:
@@ -87,45 +99,50 @@ Enumerations are serialized using the size and signedness of their underlying pr
 | `Bytes16` | `Bytes16` | `[u8; 16]` | 16 bytes | 0 bytes | Raw 16-byte continuous array (`uint8_t data[16]`) |
 | `Bytes32` | `Bytes32` | `[u8; 32]` | 32 bytes | 0 bytes | Raw 32-byte continuous array (`uint8_t data[32]`) |
 | `Bytes64` | `Bytes64` | `[u8; 64]` | 64 bytes | 0 bytes | Raw 64-byte continuous array (`uint8_t data[64]`) |
-| `PacketHeader` | `PacketHeader` | `PacketHeader` | 6 bytes | 0 bytes | 6-byte packed structure |
+| `PacketHeader` | `PacketHeader` | `PacketHeader` | 6 bytes | 0 bytes | Header, see §1.2 |
 | `string` | `NalixString` | `Vec<u8>` | 4 bytes | N bytes | `[int32_t length][raw UTF-8 bytes]` |
 | `byte[]` | `NalixString` | `Vec<u8>` | 4 bytes | N bytes | `[int32_t length][raw payload bytes]` |
 | `ReadOnlyMemory<byte>` | `NalixString` | `Vec<u8>` | 4 bytes | N bytes | `[int32_t length][raw payload bytes]` |
 | `Memory<byte>` | `NalixString` | `Vec<u8>` | 4 bytes | N bytes | `[int32_t length][raw payload bytes]` |
+| `bool[]` / `List<bool>` | `ByteArray` | `Vec<bool>` | 4 bytes | N bytes | `[int32_t count][count bytes]` |
 | `int[]` / `List<int>` | `Int32Array` | `Vec<i32>` | 4 bytes | N * 4 bytes | `[int32_t count][count * 4 bytes]` |
 | `float[]` / `List<float>` | `FloatArray` | `Vec<f32>` | 4 bytes | N * 4 bytes | `[int32_t count][count * 4 bytes]` |
 | `double[]` / `List<double>` | `DoubleArray` | `Vec<f64>` | 4 bytes | N * 8 bytes | `[int32_t count][count * 8 bytes]` |
 | `long[]` / `List<long>` | `Int64Array` | `Vec<i64>` | 4 bytes | N * 8 bytes | `[int32_t count][count * 8 bytes]` |
 | `short[]` / `List<short>` | `Int16Array` | `Vec<i16>` | 4 bytes | N * 2 bytes | `[int32_t count][count * 2 bytes]` |
+| `Guid[]` / `decimal[]` / `DateTimeOffset[]` / `BytesN[]` / `Int128[]` | `GuidArray`, `DecimalArray`, ... | `Vec<[u8; N]>` / `Vec<i128>` | 4 bytes | N * size | `[int32_t count][elements]`, each as in §2.1 to §2.3 |
 | `string[]` / `List<string>` | `StringArray` | `Vec<Vec<u8>>` | 4 bytes | Dynamic | `[int32_t count][string 0]...[string N-1]` |
-| `T?` (`Nullable<T>`) | `has_val + val` | `Option<T>` | 1 + size | 0 bytes | `[uint8_t has_value][payload if has_value == 1]` |
+| `T?` (`Nullable<T>`) | `bool has_Name` + `Name` | `Option<T>` | 1 byte | size of `T` | `[uint8_t has_value][payload if has_value == 1]`; a marker other than 0 or 1 is malformed |
 
 #### 2.5.1 String & Binary Buffer Wire Encoding Rules
 1. Every variable-length field begins with a signed 32-bit integer length prefix (`int32_t` in little-endian order).
 2. If `length == -1`, the value represents `null`. Zero payload bytes follow.
 3. If `length == 0`, the value represents an empty string `""` or 0-length buffer. Zero payload bytes follow.
 4. If `length > 0`, the prefix is immediately followed by exactly `length` bytes of raw payload.
-5. In C implementations, deserialization allocates memory via `malloc()`. The caller must free this memory via `<packet>_free()`.
+5. In C, deserialization allocates memory. Free it with `<packet>_free()`. When deserialization fails there is nothing to free.
+6. A length below -1, or beyond the end of the buffer, is malformed.
+7. C keeps `null` (`length == -1`) apart from empty. Rust and TypeScript read `null` as empty and write empty.
 
 #### 2.5.2 Array & Collection Wire Encoding Rules
-1. All linear collections (`T[]`, `List<T>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`) serialize with a signed 32-bit integer count prefix (`int32_t` in little-endian order).
+1. All linear collections (`T[]`, `List<T>`, `IReadOnlyList<T>`, `ImmutableArray<T>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `Memory<T>`, `ReadOnlyMemory<T>`) serialize with a signed 32-bit integer count prefix (`int32_t` in little-endian order).
 2. If `count == -1`, the collection is encoded as `null`. Zero element bytes follow.
 3. If `count == 0`, the collection is encoded as empty. Zero element bytes follow.
 4. For unmanaged types (`int`, `float`, `double`, `short`, `byte`, enums), the count is followed by a contiguous memory block of `count * sizeof(T)` bytes in little-endian byte order.
 5. For variable-length element types (`string[]`, `List<string>`), each element is sequentially encoded as `[int32_t length][raw UTF-8 bytes]`.
-6. In C implementations, array data is allocated via `malloc()`. Memory must be released via `<type>_array_free()` or `<packet>_free()`.
+6. In C, array data is allocated on the heap. Release it with `<type>_array_free()` or `<packet>_free()`.
 
 ---
 
 ## 3. Unsupported Types
 
-The following types cannot be safely mapped to unmanaged flat wire structures and are rejected by the analyzer:
+Nothing is generated when a serialized member has a type without a mapping above. The tool stops and lists every such member, because guessing a layout would produce packets that the host misreads.
 
-| Type | Reason for Rejection | Prescribed Alternative |
-| :--- | :--- | :--- |
-| `object` | Polymorphic dynamic reference types cannot be unmanaged flat-packed. | Use concrete packet types or discriminators. |
-| Jagged arrays (`T[][]`) | Multi-pointer indirection is non-flat and architecture-dependent. | Flatten into continuous single-dimensional buffers. |
-| Reference graph collections | Heap reference graphs require dynamic graph walkers. | Use linear arrays or byte payloads. |
+| Type | Alternative |
+| :--- | :--- |
+| `object`, interfaces and other classes or structs | Put their fields into the packet. |
+| Nested collections (`T[][]`, `List<T[]>`) and multi-dimensional arrays | One flat array and its dimensions. |
+| Collections of nullable values (`int?[]`) | Two arrays, or a reserved value. |
+| `Dictionary<TKey, TValue>` and tuples | One array of keys and one of values. |
 
 ---
 
@@ -133,10 +150,10 @@ The following types cannot be safely mapped to unmanaged flat wire structures an
 
 C# packet contract declarations must satisfy the following criteria:
 
-1. **Type Decoration:** The class must be decorated with `[NalixPacket]` or `[Packet]`.
+1. **Type Decoration:** The class must be decorated with `[Packet]`.
 2. **OpCode Declaration:** The class must expose `public const ushort StaticOpCode = 0xXXXX;` or implement `IPacketStaticOpcode`.
-3. **Base Class:** If the class inherits `PacketBase<TSelf>`, NXProto automatically injects `PacketHeader` at index `0`.
-4. **Field Ordering:** All serialized fields must be decorated with `[SerializeOrder(n)]` or `[SerializeHeader(n)]` where `n` is an integer index. Duplicate indices within the same packet must not be used.
+3. **Header:** Every packet starts with `PacketHeader`, which NXProto adds.
+4. **Field Ordering:** All serialized fields must be decorated with `[SerializeOrder(n)]` or `[SerializeHeader(n)]` where `n` is an integer index. Header members come before the others. Two members with the same attribute and index are rejected.
 5. **Field Exclusions:** Fields decorated with `[SerializeIgnore]` or standard non-serialized members are omitted from wire schemas.
 
 ### 4.1 Example Contract
@@ -161,38 +178,24 @@ public sealed class Control : PacketBase<Control>, IPacketStaticOpcode
 #define PACKET_CONTROL_OPCODE 0x0001U
 #define CONTROL_SIZE 9
 
-#if defined(_MSC_VER) || defined(__GNUC__) || defined(__clang__)
-    #pragma pack(push, 1)
-#endif
-
 typedef struct {
     PacketHeader Header;
     uint16_t Reason;
     uint8_t Type;
 } Control;
 
-#if defined(_MSC_VER) || defined(__GNUC__) || defined(__clang__)
-    #pragma pack(pop)
-#endif
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 void control_init(Control* pkt);
 size_t control_serialize(const Control* pkt, uint8_t* buf, size_t buf_size);
 size_t control_deserialize(Control* pkt, const uint8_t* buf, size_t buf_size);
 bool control_equals(const Control* a, const Control* b);
-
-#ifdef __cplusplus
-}
-#endif
 ```
+
+The struct has the natural layout of the platform. Always convert with the functions, never by casting a buffer.
 
 ### 4.3 Generated Rust Module
 
 ```rust
-/// Control - wire size: 9 bytes, opcode: 0x0001
+/// Control: 9 bytes, opcode 0x0001.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Control {
@@ -205,7 +208,7 @@ impl Control {
     pub const FIXED_SIZE: usize = 9;
     pub const OPCODE: u16 = 0x0001;
 
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ()> { ... }
-    pub fn deserialize(buf: &[u8]) -> Result<Self, ()> { ... }
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, PacketError> { ... }
+    pub fn deserialize(buf: &[u8]) -> Result<Self, PacketError> { ... }
 }
 ```

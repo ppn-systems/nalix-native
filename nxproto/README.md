@@ -2,46 +2,34 @@
 
 **NXProto** is the high-performance, modular protocol code generation engine for the Nalix messaging framework. It analyzes C# binary packet contracts via Roslyn compilation workspaces or reflection metadata and emits zero-dependency, native, wire-compatible bindings for:
 
-- **C (C99, ESP-IDF, FreeRTOS, Embedded STM32)**
-- **Rust (native, `no_std`-ready, packed memory layout)**
-- **TypeScript / Web (DataView, Little-Endian binary codecs, browser & Node.js)**
+- **C** (C99, also as C++; no dependencies besides the standard library, fit for microcontrollers)
+- **Rust** (no dependencies, works with `no_std`)
+- **TypeScript** (browsers and Node.js, no dependencies)
 
-## Architectural Design (DDD & SOLID)
+Contracts with a type that has no wire mapping are refused, with a list of the members concerned. The mappings are in [docs/SPECIFICATION.md](../docs/SPECIFICATION.md).
 
-NXProto is partitioned into decoupled projects adhering strictly to Domain-Driven Design (DDD) and SOLID principles:
+## Design
 
-### Core Domain Layer (`NXProto.Core`)
-- **Entities & Value Objects:**
-  - `PacketSchema`: Rich domain entity representing a packet definition, with self-contained invariant validation (`Validate()`), fixed wire size calculation (`CalculateWireSize()`), and dynamic payload detection (`HasVariableFields`).
-  - `FieldSchema`: Value object defining serialized fields (Order, Size, Unmanaged, Nullable, Type mappings).
-  - `GeneratedFile`: Value object representing an output source/header artifact.
-- **Contracts (ISP & DIP):**
-  - `ICodeGenerator`: Open-Closed interface for emitting target language bindings.
-  - `IContractAnalyzer`: Interface for parsing contract targets (project or assembly).
-  - `IGeneratorFactory`: Factory interface resolving code generators by language alias.
+```plaintext
+C# project  -> RoslynProjectAnalyzer      \                                                    / CGenerator
+                                            ContractType -> WireTypeResolver -> PacketSchema -> - RustGenerator
+.dll        -> ReflectionAssemblyAnalyzer /                                    (WireType)      \ TypeScriptGenerator
+```
 
-### Engine & Infrastructure Layer (`NXProto.Engine`)
-- **Analysis Services (SRP):**
-  - `RoslynProjectAnalyzer`: Analyzes C# projects using Roslyn workspaces and semantic models.
-  - `ReflectionAssemblyAnalyzer`: Analyzes compiled assemblies via reflection metadata.
-  - `OpCodeEvaluator`: Evaluates static OpCodes from interfaces, attributes, or const fields.
-  - `TypeResolver`: Type mapping domain service converting C# types to C99, Rust, and TypeScript.
-- **Generators (OCP):**
-  - `CGenerator`: Emits `#pragma pack(push, 1)` structs, Little-Endian bitshift encoders/decoders, and array memory management routines.
-  - `RustGenerator`: Emits `#[repr(C, packed)]` structs and endian-safe serialization traits.
-  - `TypeScriptGenerator`: Emits TypeScript classes with `encode()` and `decode()` using DataView Little-Endian accessors.
-  - `GeneratorFactory`: Factory discovering and resolving generator implementations by language name.
+- **`NXProto.Core`** is the domain: `PacketSchema`, `FieldSchema` and `WireType`, which says how a value travels and knows neither C# nor a target language. The contracts are `IContractAnalyzer`, `ICodeGenerator` and `IGeneratorFactory`.
+- **`NXProto.Engine`**
+  - `Analysis`: two readers that only describe what they find, and one place each for the mapping from C# to the wire (`WireTypeResolver`), for building schemas (`PacketSchemaBuilder`) and for opcodes (`OpCodeEvaluator`).
+  - `Generators/<Language>`: one class for the types of the language and one for each file it writes.
+- **`NXProto.Cli`** is the `nxproto` executable: `CommandLineParser` and `GenerationRunner`.
 
-### Presentation Layer (`NXProto.Cli`)
-- `CommandLineParser`: Dedicated service for CLI argument parsing and validation.
-- `GenerationRunner`: Orchestration service coordinating analysis, generation, and file writing.
-- Executable binary: `nxproto`.
+To support another C# type, add it to `WireTypeResolver`. To support another language, implement `ICodeGenerator`, register it in `GeneratorFactory` and add an option to `CommandLineParser`.
 
-### Test Suite (`tests/`)
-- `NXProto.Core.Tests`: Unit tests for domain models, validation rules, sizing, and invariants.
-- `NXProto.Engine.Tests`: Unit tests for TypeResolver, OpCodeEvaluator, and each generator (C, Rust, TypeScript).
-- `NXProto.Cli.Tests`: Unit tests for CLI parsing, help handling, and error states.
-- `NXProto.IntegrationTests`: End-to-end integration tests generating code into temporary directories and asserting syntax validity.
+## Tests
+
+- `NXProto.Core.Tests`, `NXProto.Engine.Tests`, `NXProto.Cli.Tests`: unit tests.
+- `NXProto.IntegrationTests`: generates code for a packet with every supported type (`NXProto.TestContracts`), compiles it, and lets it decode and re-encode packets that Nalix wrote, as well as damaged ones. Needs gcc, rustc and Node.js 22.18 or later.
+
+The generated files include tests of their own.
 
 ## Usage
 
@@ -56,9 +44,9 @@ dotnet run --project nxproto/src/NXProto.Cli -- \
   --rust-out ./dist/rust \
   --ts-out ./dist/ts
 
-# Or using compiled assembly
+# Or from a compiled assembly, with its dependencies next to it (dotnet publish)
 dotnet run --project nxproto/src/NXProto.Cli -- \
-  --assembly ./bin/Release/Contracts.dll \
+  --assembly ./publish/Contracts.dll \
   --c-out ./dist/c \
   --rust-out ./dist/rust \
   --ts-out ./dist/ts

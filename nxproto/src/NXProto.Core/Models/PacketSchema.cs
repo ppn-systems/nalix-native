@@ -1,45 +1,21 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using NXProto.Core.Constants;
-
 namespace NXProto.Core.Models;
 
 /// <summary>
-/// Domain model representing a wire packet definition and its validation invariants.
+/// The wire format of a packet: its fields in the order they are written.
 /// </summary>
-public sealed record PacketSchema(
-    string Name,
-    string FullName,
-    ushort OpCode,
-    IReadOnlyList<FieldSchema> Fields,
-    bool IsFixedSize,
-    int FixedSize)
+public sealed record PacketSchema(string Name, string FullName, ushort OpCode, IReadOnlyList<FieldSchema> Fields)
 {
-    /// <summary>
-    /// Calculates total wire size for fixed-size fields.
-    /// </summary>
-    public int CalculateWireSize()
-    {
-        int size = 0;
-        foreach (FieldSchema f in this.Fields)
-        {
-            size += f.Size;
-        }
-        return size;
-    }
+    /// <summary>Smallest size of the packet in bytes; its only size when it has no variable fields.</summary>
+    public int MinimumSize => this.Fields.Sum(f => f.MinimumSize);
+
+    /// <summary>Whether packets differ in size.</summary>
+    public bool HasVariableFields => this.Fields.Any(f => f.IsVariable);
 
     /// <summary>
-    /// Indicates whether the packet contains dynamic or variable-length fields (e.g. string, arrays, nullable).
-    /// </summary>
-    public bool HasVariableFields => this.Fields.Any(f =>
-        f.CType == ProtocolConstants.StringCType ||
-        f.CType.EndsWith("Array", StringComparison.Ordinal) ||
-        f.IsNullable ||
-        f.Size == 0);
-
-    /// <summary>
-    /// Validates domain invariants (non-empty name, distinct field orders).
+    /// Throws when the schema cannot describe a packet.
     /// </summary>
     public void Validate()
     {
@@ -49,11 +25,17 @@ public sealed record PacketSchema(
         }
 
         HashSet<int> orders = [];
+        HashSet<string> names = new(StringComparer.Ordinal);
         foreach (FieldSchema field in this.Fields)
         {
             if (!orders.Add(field.Order))
             {
                 throw new InvalidOperationException($"Duplicate field order '{field.Order}' detected in packet '{this.Name}'.");
+            }
+
+            if (!names.Add(field.Name))
+            {
+                throw new InvalidOperationException($"Duplicate field name '{field.Name}' detected in packet '{this.Name}'.");
             }
         }
     }

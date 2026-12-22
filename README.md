@@ -1,10 +1,14 @@
 # Nalix Native
 
-[![CI](https://github.com/ppn-systems/nalix-native/actions/workflows/ci.yml/badge.svg)](https://github.com/ppn-systems/nalix-native/actions)
+[![CI](https://github.com/ppn-systems/nalix-native/actions/workflows/ci-client-native.yml/badge.svg)](https://github.com/ppn-systems/nalix-native/actions)
 [![Target Runtime](https://img.shields.io/badge/.NET-10.0-blue)](https://dotnet.microsoft.com)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
 
-Nalix Native is the official cross-platform native SDK and tooling repository for the Nalix binary messaging protocol. It provides native high-performance client SDKs (C99, Rust, TypeScript / Web) organized around transport sessions (`WebSocketSession`, `TcpSession`, `TransportSession`) and an unmanaged code generator (`protogen`) for native systems, web applications, and embedded runtimes (Web Browsers, Node.js, ESP-IDF, FreeRTOS, STM32, Linux, Windows).
+Nalix Native holds the clients of the Nalix binary messaging protocol for everything that is not .NET, for **Nalix 14.4.5** hosts:
+
+- [`clients/native`](clients/native): one core written in Rust, for Linux, Windows, macOS, Android and iOS. Rust uses it directly; C, C++, Go, Swift, Kotlin and others use its C ABI.
+- [`clients/ts`](clients/ts): the TypeScript SDK for browsers and Node.js.
+- [`nxproto`](nxproto): the generator that turns C# packet contracts into C, Rust and TypeScript.
 
 ---
 
@@ -12,7 +16,7 @@ Nalix Native is the official cross-platform native SDK and tooling repository fo
 
 - [Architecture Specification](docs/ARCHITECTURE.md): Domain-Driven Design (DDD), SOLID principles, transport sessions, and Roslyn/Reflection analysis pipelines.
 - [Wire Protocol & Type Specification](docs/SPECIFICATION.md): Nalix v14 6-byte header, opcode discovery, primitive and complex type mappings.
-- [Integration Guide](docs/INTEGRATION.md): Integration patterns for Web Browsers, Node.js, ESP-IDF, FreeRTOS, Linux/POSIX, and Rust services.
+- [Integration Guide](docs/INTEGRATION.md): How to use generated packets in C (also on microcontrollers) and Rust.
 
 ---
 
@@ -20,19 +24,15 @@ Nalix Native is the official cross-platform native SDK and tooling repository fo
 
 ```plaintext
 nalix-native/
-├── clients/                      # Target client SDKs (Transport Sessions)
-│   ├── c/                        # C99 client SDK (ESP-IDF, FreeRTOS, POSIX)
-│   │   ├── include/nalix/        # Public API headers (status, packet, channel, session)
-│   │   ├── src/                  # Session implementation
-│   │   ├── tests/                # Verification test suite
-│   │   └── CMakeLists.txt        # CMake build configuration
-│   ├── rust/                     # Rust client SDK (nalix-client crate)
-│   │   ├── src/                  # Session implementation (TcpSession, WebSocketSession)
-│   │   └── Cargo.toml            # Crate manifest
-│   └── ts/                       # TypeScript / Web client SDK (@ppnsys/nalix-sdk)
-│       ├── src/                  # Session implementation (WebSocketSession)
-│       ├── tests/                # Verification test suite
-│       └── package.json          # Package manifest
+├── clients/                      # Client SDKs, divided like the C# solution
+│   ├── native/                   # Native core (crate nalix-native) and its C ABI
+│   │   ├── src/                  # abstractions, environment, codec, sdk, ffi
+│   │   ├── include/nalix.h       # C ABI
+│   │   └── tests/                # Session, C ABI and interop tests
+│   ├── ts/                       # TypeScript / Web SDK (@ppnsys/nalix-sdk)
+│   │   ├── src/                  # abstractions, environment, codec, sdk
+│   │   └── tests/                # Unit and interop tests
+│   └── c/                        # Superseded C99 SDK: does not work with current hosts
 │
 ├── nxproto/                      # Protocol contract code generator (C#, C, Rust, TypeScript)
 │   ├── src/
@@ -43,7 +43,8 @@ nalix-native/
 │   │   ├── NXProto.Core.Tests/   # Domain logic & schema unit tests
 │   │   ├── NXProto.Engine.Tests/ # Generator & analyzer unit tests
 │   │   ├── NXProto.Cli.Tests/    # CLI arguments & option parser unit tests
-│   │   └── NXProto.IntegrationTests/ # End-to-end integration test suite
+│   │   ├── NXProto.TestContracts/ # A packet with every supported type
+│   │   └── NXProto.IntegrationTests/ # Generated code against Nalix itself
 │   └── NXProto.slnx              # NXProto solution
 │
 ├── examples/                     # Generated packet samples & round-trip tests
@@ -51,22 +52,21 @@ nalix-native/
 │   ├── rust/                     # Generated Rust packet codecs & Cargo test runner
 │   └── ts/                       # Generated TypeScript packet codecs & Node.js test runner
 │
+├── tests/                        # A real Nalix host for interop tests
 ├── docs/                         # Specifications and architecture documentation
-├── .github/workflows/            # CI/CD verification & release automation
-└── Nalix.Native.slnx             # Root solution for .NET components
+└── .github/workflows/            # CI/CD verification & release automation
 ```
 
 ---
 
 ## Client SDK Architecture
 
-The client libraries provide clean, modular, and decoupled abstractions directly matching the Nalix C# architecture:
+Both clients mirror `Nalix.SDK`:
 
-1. **Transport Sessions (`WebSocketSession`, `TcpSession`):** Direct mirror of Nalix C#'s `TransportSession` model with correlated request/response (`session.request()`), event subscriptions (`session.on()`), ping/latency estimation (`session.ping()`), and automatic reconnection.
-2. **Standard Status Model:** 17 canonical status codes mapping directly across C, Rust, TypeScript, and .NET.
-3. **Wire Framing:** Nalix v14 6-byte header (`OpCode`, `Flags`, `Priority`, `SequenceId`) with Little-Endian byte order.
-4. **Channel State Machine:** Deterministic connection lifecycle (`IDLE`, `CONNECTING`, `READY`, `TRANSIENT_FAILURE`, `SHUTDOWN`).
-5. **Direct Web Browser Support:** TypeScript client runs natively in all browsers via `WebSocket`, `ArrayBuffer`, and `DataView` with zero runtime dependencies.
+1. **Sessions:** requests matched to their responses, with retries and deadline, opcode subscriptions, ping, time sync, and reconnects that resume the session.
+2. **Security:** X25519 handshake with a pinned key or trust on first use, proof of work, authenticated encryption, replay window, rekey.
+3. **Status codes and connection states** are the same in every language.
+4. **Wire format:** 6-byte little-endian header (`OpCode`, `Flags`, `Priority`, `SequenceId`), LZ4 compression.
 
 ---
 
@@ -89,38 +89,34 @@ dotnet run --project nxproto/src/NXProto.Cli/NXProto.Cli.csproj -- \
     --ts-out ./dist/ts
 ```
 
-### 2. C Client & Codec Test Suite
+### 2. Native Client
 
 ```bash
-# Build C client library and tests with CMake
-cmake -B clients/c/build -S clients/c
-cmake --build clients/c/build
-ctest --test-dir clients/c/build --output-on-failure
-
-# Run generated C packet codec tests
-cmake -B examples/c/build -S examples/c
-cmake --build examples/c/build
-ctest --test-dir examples/c/build --output-on-failure
+cargo test --manifest-path clients/native/Cargo.toml
 ```
 
-### 3. Rust Client & Codec Test Suite
+### 3. TypeScript Client
 
 ```bash
-# Test Rust Client SDK (nalix-client)
-cargo test --manifest-path clients/rust/Cargo.toml
+cd clients/ts && npm ci && npm test
+```
 
-# Test generated Rust codecs
+### 4. Interop with a Real Host
+
+[`tests/with-interop-host.sh`](tests/with-interop-host.sh) starts a Nalix host (needs the .NET SDK), runs a command against it and stops it. The READMEs of the clients show the commands.
+
+### 5. Generated Codecs
+
+```bash
+gcc -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packet_test.c -o packet_test && ./packet_test
+```
+
+```bash
 cargo test --manifest-path examples/rust/Cargo.toml
 ```
 
-### 4. TypeScript / Web Client & Codec Test Suite
-
 ```bash
-# Test TypeScript Client SDK (@ppnsys/nalix-sdk 0.2.x, targets Nalix 14.4.1)
-cd clients/ts && npm test
-
-# Test generated TypeScript codecs
-cd examples/ts && npm test
+cd examples/ts && npm ci && npm test
 ```
 
 ---

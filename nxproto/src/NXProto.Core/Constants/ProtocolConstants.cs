@@ -4,33 +4,12 @@
 namespace NXProto.Core.Constants;
 
 /// <summary>
-/// Nalix protocol wire format constants and layout definitions.
+/// Constants of the Nalix wire format.
 /// </summary>
 public static class ProtocolConstants
 {
     /// <summary>
-    /// Size of the Nalix v14 standard packet header in bytes.
-    /// Layout: OpCode (2B) + Flags (1B) + Priority (1B) + SequenceId (2B).
+    /// Size of the packet header: OpCode (2) + Flags (1) + Priority (1) + SequenceId (2).
     /// </summary>
     public const int PacketHeaderSize = 6;
-
-    /// <summary>
-    /// Type name of the packet header struct.
-    /// </summary>
-    public const string PacketHeaderName = "PacketHeader";
-
-    /// <summary>
-    /// Fully-qualified C# type name of the packet header.
-    /// </summary>
-    public const string PacketHeaderFullName = "Nalix.Abstractions.Primitives.PacketHeader";
-
-    /// <summary>
-    /// Fully-qualified C# type name for 32-byte hash/key arrays.
-    /// </summary>
-    public const string Bytes32FullName = "Nalix.Abstractions.Primitives.Bytes32";
-
-    /// <summary>
-    /// C type name for length-prefixed Nalix string.
-    /// </summary>
-    public const string StringCType = "NalixString";
 }

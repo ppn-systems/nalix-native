@@ -53,6 +53,15 @@ public sealed class CommandLineParserTests
         Assert.Contains("Unrecognized option", error, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("-p", "./Contracts.csproj", "--c-out")]
+    [InlineData("-p", "--c-out", "./dist/c")]
+    public void Parse_OptionWithoutValue_ReturnsError(params string[] args)
+    {
+        (_, string? error) = CommandLineParser.Parse(args);
+        Assert.Contains("needs a value", error, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Parse_ValidProjectAndOutputs_ParsesCorrectly()
     {
@@ -69,9 +78,7 @@ public sealed class CommandLineParserTests
         Assert.Null(error);
         Assert.False(options.ShowHelp);
         Assert.Equal("./src/Contracts/Contracts.csproj", options.ProjectPath);
-        Assert.Equal("./gen/c", options.COutputDirectory);
-        Assert.Equal("./gen/rust", options.RustOutputDirectory);
-        Assert.Equal("./gen/ts", options.TypeScriptOutputDirectory);
+        Assert.Equal([new("c", "./gen/c"), new("rust", "./gen/rust"), new("typescript", "./gen/ts")], options.Targets);
         Assert.True(options.Verbose);
     }
 
@@ -88,9 +95,7 @@ public sealed class CommandLineParserTests
         Assert.Null(error);
         Assert.False(options.ShowHelp);
         Assert.Equal("./bin/Release/Contracts.dll", options.AssemblyPath);
-        Assert.Equal("./dist/ts", options.TypeScriptOutputDirectory);
-        Assert.Null(options.COutputDirectory);
-        Assert.Null(options.RustOutputDirectory);
+        Assert.Equal([new("typescript", "./dist/ts")], options.Targets);
         Assert.False(options.Verbose);
     }
 }

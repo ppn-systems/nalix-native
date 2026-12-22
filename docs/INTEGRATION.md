@@ -103,8 +103,8 @@ void process_incoming_frame(const uint8_t *rx_buf, size_t rx_len)
 
         case PACKET_TIMESYNC_OPCODE: {
             TimeSync pkt;
-            if (time_sync_deserialize(&pkt, rx_buf, rx_len) > 0) {
-                ESP_LOGI(TAG, "Received TimeSync: ticks=%lld", (long long)pkt.ClientSendTicks);
+            if (timesync_deserialize(&pkt, rx_buf, rx_len) > 0) {
+                ESP_LOGI(TAG, "Received TimeSync: timestamp=%lld", (long long)pkt.Timestamp);
             }
             break;
         }
@@ -120,7 +120,7 @@ void process_incoming_frame(const uint8_t *rx_buf, size_t rx_len)
 
 ### 1.4 Dynamic Memory Management for Strings
 
-For packets that contain variable-length string or binary data (`NalixString`), deserialization allocates heap memory via `malloc()`.
+For packets with strings, buffers or arrays, deserialization allocates heap memory. A failed deserialization returns 0 and leaves nothing to free.
 
 To prevent memory leaks and heap fragmentation on microcontrollers, call `<packet>_free()` once processing is complete:
 
@@ -128,13 +128,13 @@ To prevent memory leaks and heap fragmentation on microcontrollers, call `<packe
 void process_telemetry_frame(const uint8_t *buf, size_t len)
 {
     TelemetryMessage pkt;
-    if (telemetry_message_deserialize(&pkt, buf, len) > 0) {
+    if (telemetrymessage_deserialize(&pkt, buf, len) > 0) {
         if (pkt.Message.data != NULL && pkt.Message.length > 0) {
             ESP_LOGI(TAG, "Telemetry: %.*s", (int)pkt.Message.length, (char*)pkt.Message.data);
         }
 
         // Deallocate heap-allocated string payload
-        telemetry_message_free(&pkt);
+        telemetrymessage_free(&pkt);
     }
 }
 ```
@@ -145,20 +145,21 @@ void process_telemetry_frame(const uint8_t *buf, size_t len)
 
 Microcontrollers utilizing Xtensa (ESP32, ESP8266) or ARM Cortex-M0/M3 processors generate unaligned access hardware faults if multi-byte integers are dereferenced from odd memory addresses.
 
-Protogen serializers use sequential bitshift decoding:
-```c
-uint16_t val = (uint16_t)(ptr[0] | ((uint16_t)ptr[1] << 8));
-```
-This routine does not require memory alignment, allowing incoming frames to be parsed directly from raw network ring buffers or DMA memory regions.
+The generated code reads and writes byte by byte and checks every access against the end of the buffer, so frames can be parsed directly from network ring buffers or DMA memory at any address and on any byte order. The structs themselves are aligned as usual for the platform.
 
 ---
 
-## 2. Embedded Cryptographic Handshake
+## 2. Sessions
 
-When establishing authenticated sessions with a Nalix v14 server:
+The generated code only converts packets. To talk to a host, use a client SDK, which does the handshake, encryption, compression, framing and reconnects:
 
-- **Monocypher:** For resource-constrained devices (ESP8266, STM32, Cortex-M0), Monocypher provides Blake2b, ChaCha20-Poly1305, and X25519 key exchange in approximately 2 KB ROM with zero dynamic memory allocation.
-- **mbedTLS (ESP-IDF):** On ESP32, utilize the hardware-accelerated SHA-256 and AES-GCM engines exposed through ESP-IDF's native `mbedtls` component.
+| Platform | SDK |
+| :--- | :--- |
+| Linux, Windows, macOS, Android, iOS | [`clients/native`](../clients/native): the Rust crate `nalix-native`, or its C ABI `nalix.h` for C, C++, Go, Swift, Kotlin and others |
+| Browsers, Node.js | [`clients/ts`](../clients/ts): `@ppnsys/nalix-sdk` |
+| Microcontrollers | None that works with current hosts. [`clients/c`](../clients/c) implements an older protocol. |
+
+A generated packet, header included, is what these SDKs send and deliver as a packet.
 
 ---
 
@@ -182,14 +183,16 @@ rust_service/
 pub mod packets;
 ```
 
+The module does not need `std`. It uses `alloc` when a packet has strings, buffers or arrays.
+
 ---
 
 ### 3.2 Serialization & Deserialization
 
 ```rust
-use packets::{Control, PacketHeader};
+use crate::packets::{Control, PacketError, PacketHeader};
 
-pub fn build_control_frame() -> Result<[u8; Control::FIXED_SIZE], ()> {
+pub fn build_control_frame() -> Result<[u8; Control::FIXED_SIZE], PacketError> {
     let mut pkt = Control::default();
     pkt.header.op_code = Control::OPCODE;
     pkt.header.flags = 0x01;
@@ -201,7 +204,7 @@ pub fn build_control_frame() -> Result<[u8; Control::FIXED_SIZE], ()> {
     Ok(buffer)
 }
 
-pub fn handle_packet(bytes: &[u8]) -> Result<(), ()> {
+pub fn handle_packet(bytes: &[u8]) -> Result<(), PacketError> {
     let header = PacketHeader::deserialize(bytes)?;
 
     match header.op_code {

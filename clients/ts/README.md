@@ -220,7 +220,11 @@ npm test
 ```
 
 `tests/live.test.ts` runs a handshake, ping, time sync and rekey against a public Nalix host and is skipped when
-the host cannot be reached.
+the host cannot be reached. `tests/interop.test.ts` runs against a local Nalix host, started with the .NET SDK:
+
+```bash
+../../tests/with-interop-host.sh npm test
+```
 
 ## Encrypted frame layout
 

@@ -9,24 +9,19 @@ namespace NXProto.Core.Tests;
 public sealed class FieldSchemaTests
 {
     [Fact]
-    public void FieldSchema_RecordEquality_WorksAsExpected()
+    public void Fields_WithTheSameContent_AreEqual()
     {
-        FieldSchema f1 = new("Status", "int", "int32_t", "i32", 1, false, 4, true, false, "Status code");
-        FieldSchema f2 = new("Status", "int", "int32_t", "i32", 1, false, 4, true, false, "Status code");
-        FieldSchema f3 = new("Status", "int", "int32_t", "i32", 2, false, 4, true, false, "Different order");
+        static FieldSchema Field(int order) => new("Tags", new WireType.Sequence(new WireType.Text()), order);
 
-        Assert.Equal(f1, f2);
-        Assert.NotEqual(f1, f3);
+        Assert.Equal(Field(1), Field(1));
+        Assert.NotEqual(Field(1), Field(2));
     }
 
     [Fact]
-    public void GeneratedFile_RecordEquality_WorksAsExpected()
+    public void Header_TakesSixBytes()
     {
-        GeneratedFile gf1 = new("packets.h", "content", "include");
-        GeneratedFile gf2 = new("packets.h", "content", "include");
-        GeneratedFile gf3 = new("packets.c", "content", "src");
-
-        Assert.Equal(gf1, gf2);
-        Assert.NotEqual(gf1, gf3);
+        Assert.True(FieldSchema.Header.IsHeader);
+        Assert.False(FieldSchema.Header.IsVariable);
+        Assert.Equal(6, FieldSchema.Header.MinimumSize);
     }
 }

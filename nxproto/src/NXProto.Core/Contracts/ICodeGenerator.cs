@@ -16,6 +16,11 @@ public interface ICodeGenerator
     string LanguageName { get; }
 
     /// <summary>
+    /// Other names the language is known by (e.g. "rs", "ts").
+    /// </summary>
+    IReadOnlyList<string> Aliases { get; }
+
+    /// <summary>
     /// Generates code files for the provided packet schemas.
     /// </summary>
     IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets);

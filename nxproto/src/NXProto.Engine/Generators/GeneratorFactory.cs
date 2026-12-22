@@ -9,48 +9,30 @@ using NXProto.Engine.Generators.TypeScript;
 namespace NXProto.Engine.Generators;
 
 /// <summary>
-/// Domain factory resolving ICodeGenerator implementations by language identifier.
-/// Adheres to Open/Closed Principle (OCP) and Dependency Inversion Principle (DIP).
+/// Finds code generators by the name or an alias of their language.
 /// </summary>
 public sealed class GeneratorFactory : IGeneratorFactory
 {
-    private readonly Dictionary<string, ICodeGenerator> _generators;
+    private readonly IReadOnlyList<ICodeGenerator> _generators;
 
-    public GeneratorFactory()
+    /// <summary>Creates a factory with the built-in generators.</summary>
+    public GeneratorFactory() : this([new CGenerator(), new RustGenerator(), new TypeScriptGenerator()]) { }
+
+    /// <summary>Creates a factory with the given generators.</summary>
+    public GeneratorFactory(IEnumerable<ICodeGenerator> generators)
     {
-        CGenerator cGen = new();
-        RustGenerator rustGen = new();
-        TypeScriptGenerator tsGen = new();
-
-        this._generators = new Dictionary<string, ICodeGenerator>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["c"] = cGen,
-            ["c99"] = cGen,
-            ["rust"] = rustGen,
-            ["rs"] = rustGen,
-            ["typescript"] = tsGen,
-            ["ts"] = tsGen
-        };
+        ArgumentNullException.ThrowIfNull(generators);
+        _generators = [.. generators];
     }
 
-    public GeneratorFactory(IEnumerable<ICodeGenerator> customGenerators)
-    {
-        ArgumentNullException.ThrowIfNull(customGenerators);
-        this._generators = new Dictionary<string, ICodeGenerator>(StringComparer.OrdinalIgnoreCase);
-        foreach (ICodeGenerator gen in customGenerators)
-        {
-            this._generators[gen.LanguageName] = gen;
-        }
-    }
-
+    /// <inheritdoc/>
     public ICodeGenerator? GetGenerator(string language)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(language);
-        return this._generators.GetValueOrDefault(language.Trim());
+        string name = language.Trim();
+        return _generators.FirstOrDefault(g => g.Aliases.Prepend(g.LanguageName).Contains(name, StringComparer.OrdinalIgnoreCase));
     }
 
-    public IReadOnlyCollection<ICodeGenerator> GetAllGenerators()
-    {
-        return this._generators.Values.Distinct().ToList();
-    }
+    /// <inheritdoc/>
+    public IReadOnlyCollection<ICodeGenerator> GetAllGenerators() => _generators;
 }

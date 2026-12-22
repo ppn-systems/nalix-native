@@ -22,6 +22,11 @@
 		<ProjectReference Include="..\..\src\NXProto.Core\NXProto.Core.csproj" />
 		<ProjectReference Include="..\..\src\NXProto.Engine\NXProto.Engine.csproj" />
 		<ProjectReference Include="..\..\src\NXProto.Cli\NXProto.Cli.csproj" />
+		<ProjectReference Include="..\NXProto.TestContracts\NXProto.TestContracts.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Content Include="Drivers\*" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 
 </Project>

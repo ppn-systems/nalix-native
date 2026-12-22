@@ -5,5 +5,6 @@
   <Project Path="tests/NXProto.Engine.Tests/NXProto.Engine.Tests.csproj" />
   <Project Path="src/NXProto.Cli/NXProto.Cli.csproj" />
   <Project Path="tests/NXProto.Cli.Tests/NXProto.Cli.Tests.csproj" />
+  <Project Path="tests/NXProto.TestContracts/NXProto.TestContracts.csproj" />
   <Project Path="tests/NXProto.IntegrationTests/NXProto.IntegrationTests.csproj" />
 </Solution>

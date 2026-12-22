@@ -34,6 +34,12 @@ jobs:
       with:
         dotnet-version: '10.0.x'
 
+    # The conformance tests run generated code: TypeScript on Node.js, C with gcc and Rust with rustc from the image.
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
     - name: Restore Dependencies
       run: dotnet restore nxproto/NXProto.slnx
 

@@ -5,79 +5,51 @@ using NXProto.Core.Models;
 using NXProto.Engine.Generators.TypeScript;
 using Xunit;
 
-namespace NXProto.Tests;
+namespace NXProto.Engine.Tests;
 
 public sealed class TypeScriptGeneratorTests
 {
     private readonly TypeScriptGenerator _generator = new();
 
     [Fact]
-    public void Generate_ProducesExpectedFiles()
+    public void Generate_ProducesModuleAndTests() => Assert.Equal(
+        ["src/packets.ts", "tests/packets.test.ts"],
+        _generator.Generate([Packets.Create("Sample", 1)]).Select(f => f.RelativePath + f.FileName));
+
+    [Fact]
+    public void Packets_AreClassesWithCodec()
     {
-        PacketSchema packet = new(
-            Name: "TestMessage",
-            FullName: "Protocol.TestMessage",
-            OpCode: 0x0100,
-            Fields:
-            [
-                new FieldSchema("Type", "byte", "uint8_t", "u8", 0, false, 1, false, false, null)
-            ],
-            IsFixedSize: true,
-            FixedSize: 1);
+        string module = Packets.Generate(_generator, "packets.ts",
+            Packets.Create("SessionInit", 0, ("ClientEphemeral", new WireType.Opaque(OpaqueKind.Bytes32))));
 
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
+        Assert.Contains("export class SessionInit {", module, StringComparison.Ordinal);
+        Assert.Contains("public static readonly OPCODE: number = 0x0000;", module, StringComparison.Ordinal);
+        Assert.Contains("public static readonly FIXED_SIZE: number = 38;", module, StringComparison.Ordinal);
+        Assert.Contains("public clientEphemeral: Uint8Array = new Uint8Array(32);", module, StringComparison.Ordinal);
+        Assert.Contains("public encode(): Uint8Array", module, StringComparison.Ordinal);
+        Assert.Contains("public static decode(raw: Uint8Array | ArrayBuffer): SessionInit", module, StringComparison.Ordinal);
+    }
 
-        Assert.Equal(2, files.Count);
-        Assert.Contains(files, f => f.FileName == "packets.ts");
-        Assert.Contains(files, f => f.FileName == "packets.test.ts");
+    [Theory]
+    [InlineData(ScalarKind.Bool, "boolean")]
+    [InlineData(ScalarKind.Int32, "number")]
+    [InlineData(ScalarKind.Double, "number")]
+    [InlineData(ScalarKind.Int64, "bigint")]
+    [InlineData(ScalarKind.UInt64, "bigint")]
+    [InlineData(ScalarKind.Int128, "Uint8Array")]
+    public void Sequences_AreArraysOfTheirElement(ScalarKind kind, string expected)
+    {
+        string module = Packets.Generate(_generator, "packets.ts",
+            Packets.Create("Probe", 1, ("Items", new WireType.Sequence(new WireType.Scalar(kind)))));
+
+        Assert.Contains($"public items: {expected}[] = [];", module, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Generate_ProducesCorrectClassAndMethods()
+    public void NullableFields_StartAsNull()
     {
-        PacketSchema packet = new(
-            Name: "SessionInit",
-            FullName: "Protocol.SessionInit",
-            OpCode: 0x0000,
-            Fields:
-            [
-                new FieldSchema("Header", "PacketHeader", "PacketHeader", "PacketHeader", 0, true, 6, true, false, null),
-                new FieldSchema("ClientEphemeral", "Bytes32", "Bytes32", "[u8; 32]", 1, false, 32, true, false, null)
-            ],
-            IsFixedSize: true,
-            FixedSize: 38);
+        PacketSchema packet = new("Probe", "Protocol.Probe", 1, [FieldSchema.Header, new FieldSchema("Maybe", Packets.Int32, 0, IsNullable: true)]);
 
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
-        GeneratedFile main = files.First(f => f.FileName == "packets.ts");
-
-        Assert.Contains("export class SessionInit", main.Content, StringComparison.Ordinal);
-        Assert.Contains("public static readonly OPCODE: number = 0x0000;", main.Content, StringComparison.Ordinal);
-        Assert.Contains("public static readonly FIXED_SIZE: number = 38;", main.Content, StringComparison.Ordinal);
-        Assert.Contains("public clientEphemeral: Uint8Array", main.Content, StringComparison.Ordinal);
-        Assert.Contains("public encode(): Uint8Array", main.Content, StringComparison.Ordinal);
-        Assert.Contains("public static decode(raw: Uint8Array | ArrayBuffer): SessionInit", main.Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Generate_WithVariableFields_CalculatesTotalSize()
-    {
-        PacketSchema packet = new(
-            Name: "ChatMessage",
-            FullName: "Protocol.ChatMessage",
-            OpCode: 0x0200,
-            Fields:
-            [
-                new FieldSchema("Id", "int", "int32_t", "i32", 0, false, 4, true, false, null),
-                new FieldSchema("Content", "string", "NalixString", "Vec<u8>", 1, false, 0, false, false, null)
-            ],
-            IsFixedSize: false,
-            FixedSize: 4);
-
-        IReadOnlyList<GeneratedFile> files = _generator.Generate([packet]);
-        GeneratedFile main = files.First(f => f.FileName == "packets.ts");
-
-        Assert.Contains("let totalSize = ChatMessage.FIXED_SIZE;", main.Content, StringComparison.Ordinal);
-        Assert.Contains("const contentBytes = new TextEncoder().encode(this.content);", main.Content, StringComparison.Ordinal);
-        Assert.Contains("new TextDecoder().decode", main.Content, StringComparison.Ordinal);
+        Assert.Contains("public maybe: number | null = null;", Packets.Generate(_generator, "packets.ts", packet), StringComparison.Ordinal);
     }
 }

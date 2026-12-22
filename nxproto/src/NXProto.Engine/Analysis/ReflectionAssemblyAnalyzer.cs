@@ -2,172 +2,97 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Reflection;
-using NXProto.Core.Constants;
 using NXProto.Core.Contracts;
 using NXProto.Core.Models;
 
 namespace NXProto.Engine.Analysis;
 
 /// <summary>
-/// Analyzes compiled C# assemblies (.dll) via unmanaged reflection to extract packet schemas.
+/// Reads packet contracts from a compiled assembly.
 /// </summary>
 public sealed class ReflectionAssemblyAnalyzer : IContractAnalyzer
 {
+    private const BindingFlags DeclaredInstance =
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
     /// <inheritdoc/>
     public Task<IReadOnlyList<PacketSchema>> AnalyzeAsync(string targetPath, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(targetPath);
 
-        List<PacketSchema> packets = new();
-        packets.Add(RoslynProjectAnalyzer.CreatePacketHeaderSchema());
-
-        Assembly assembly = Assembly.LoadFrom(targetPath);
-
-        foreach (Type type in assembly.GetTypes())
+        PacketSchemaBuilder builder = new();
+        foreach (Type type in Load(targetPath).Where(IsPacket))
         {
-            if (type.IsAbstract || type.IsInterface || type.IsGenericType)
-            {
-                continue;
-            }
-
-            if (!HasPacketAttribute(type) && type.Name != ProtocolConstants.PacketHeaderName)
-            {
-                continue;
-            }
-
-            PacketSchema? schema = BuildPacketSchemaFromType(type);
-            if (schema != null)
-            {
-                packets.Add(schema);
-            }
+            ct.ThrowIfCancellationRequested();
+            builder.Add(type.Name, type.FullName ?? type.Name, OpCodeEvaluator.Evaluate(type), ReadMembers(type));
         }
 
-        return Task.FromResult<IReadOnlyList<PacketSchema>>(packets);
+        return Task.FromResult<IReadOnlyList<PacketSchema>>(builder.Build());
     }
 
-    private static PacketSchema? BuildPacketSchemaFromType(Type type)
+    /// <summary>Describes a runtime type.</summary>
+    public static ContractType Describe(Type type)
     {
-        List<MemberInfo> allMembers = new();
-        Type? currentType = type;
+        ArgumentNullException.ThrowIfNull(type);
 
-        while (currentType != null && currentType != typeof(object))
+        if (type.IsEnum)
         {
-            MemberInfo[] members = currentType.GetMembers(
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            return Describe(Enum.GetUnderlyingType(type));
+        }
 
-            foreach (MemberInfo member in members)
+        if (type.IsSZArray)
+        {
+            return new ContractType(ContractType.Array, Describe(type.GetElementType()!));
+        }
+
+        string name = type.Name.Split('`')[0];
+        string fullName = string.IsNullOrEmpty(type.Namespace) ? name : $"{type.Namespace}.{name}";
+        return new ContractType(fullName, [.. type.GetGenericArguments().Select(Describe)]);
+    }
+
+    private static Type[] Load(string path)
+    {
+        try
+        {
+            return Assembly.LoadFrom(path).GetTypes();
+        }
+        catch (Exception ex) when (ex is ReflectionTypeLoadException or FileNotFoundException && File.Exists(path))
+        {
+            throw new InvalidOperationException(
+                $"'{path}' depends on assemblies that are not next to it: publish its project, or analyze the project instead.", ex);
+        }
+    }
+
+    private static bool IsPacket(Type type) => !type.IsAbstract && !type.IsInterface && !type.IsGenericType
+        && type.CustomAttributes.Any(a => a.AttributeType.Name is "PacketAttribute" or "Packet");
+
+    private static IEnumerable<ContractMember> ReadMembers(Type type)
+    {
+        for (Type? current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            foreach (MemberInfo member in current.GetMembers(DeclaredInstance))
             {
-                if (member is not (FieldInfo or PropertyInfo))
+                Type? memberType = member switch
+                {
+                    FieldInfo f => f.FieldType,
+                    PropertyInfo p => p.PropertyType,
+                    _ => null
+                };
+                if (memberType is null || Find(member, "SerializeIgnore") is not null)
                 {
                     continue;
                 }
 
-                bool hasOrder = HasCustomAttribute(member, "SerializeOrder");
-                bool hasHeader = HasCustomAttribute(member, "SerializeHeader");
-                bool hasIgnore = HasCustomAttribute(member, "SerializeIgnore");
-
-                if (hasIgnore)
+                CustomAttributeData? header = Find(member, "SerializeHeader");
+                if ((header ?? Find(member, "SerializeOrder")) is { } attribute)
                 {
-                    continue;
-                }
-
-                if (hasOrder || hasHeader)
-                {
-                    allMembers.Add(member);
+                    int order = attribute.ConstructorArguments is [{ Value: int value }, ..] ? value : 0;
+                    yield return new ContractMember(member.Name, Describe(memberType), order, header is not null);
                 }
             }
-
-            currentType = currentType.BaseType;
         }
-
-        IOrderedEnumerable<MemberInfo> headers = allMembers
-            .Where(m => HasCustomAttribute(m, "SerializeHeader"))
-            .OrderBy(m => GetAttributeOrder(m, "SerializeHeader"));
-
-        IOrderedEnumerable<MemberInfo> payload = allMembers
-            .Where(m => HasCustomAttribute(m, "SerializeOrder"))
-            .OrderBy(m => GetAttributeOrder(m, "SerializeOrder"));
-
-        List<FieldSchema> fields = new();
-
-        foreach (MemberInfo member in headers.Concat(payload))
-        {
-            Type memberType = member switch
-            {
-                FieldInfo f => f.FieldType,
-                PropertyInfo p => p.PropertyType,
-                _ => typeof(object)
-            };
-
-            bool isNullable = memberType.IsGenericType && memberType.GetGenericTypeDefinition() == typeof(Nullable<>);
-            Type effectiveType = isNullable ? Nullable.GetUnderlyingType(memberType)! : memberType;
-
-            bool isHeader = HasCustomAttribute(member, "SerializeHeader");
-            int order = isHeader ? GetAttributeOrder(member, "SerializeHeader") : GetAttributeOrder(member, "SerializeOrder");
-
-            string fieldName = member.Name.TrimStart('_');
-            if (fieldName.Length > 0 && char.IsLower(fieldName[0]))
-            {
-                fieldName = char.ToUpperInvariant(fieldName[0]) + fieldName.Substring(1);
-            }
-
-            fields.Add(new FieldSchema(
-                Name: fieldName,
-                CSharpType: effectiveType.FullName ?? effectiveType.Name,
-                CType: TypeResolver.ToCTypeFromReflection(effectiveType),
-                RustType: TypeResolver.ToRustTypeFromReflection(effectiveType),
-                Order: order,
-                IsHeader: isHeader,
-                Size: TypeResolver.GetTypeSizeFromReflection(effectiveType),
-                IsUnmanaged: effectiveType.IsValueType && !effectiveType.IsArray && TypeResolver.GetTypeSizeFromReflection(effectiveType) > 0,
-                IsNullable: isNullable,
-                Comment: null
-            ));
-        }
-
-        if (HasPacketAttribute(type) && !fields.Any(f => f.CType == ProtocolConstants.PacketHeaderName || f.CSharpType.Contains(ProtocolConstants.PacketHeaderName, StringComparison.Ordinal)))
-        {
-            fields.Insert(0, new FieldSchema("Header", ProtocolConstants.PacketHeaderFullName, ProtocolConstants.PacketHeaderName, ProtocolConstants.PacketHeaderName, -1, true, ProtocolConstants.PacketHeaderSize, true, false, "Implicit Packet Header"));
-        }
-
-        ushort opCode = OpCodeEvaluator.Evaluate(type);
-
-        return new PacketSchema(
-            Name: type.Name,
-            FullName: type.FullName ?? type.Name,
-            OpCode: opCode,
-            Fields: fields,
-            IsFixedSize: !fields.Any(f => f.Size == 0 || f.CType == ProtocolConstants.StringCType || f.CType.EndsWith("Array", StringComparison.Ordinal) || f.IsNullable),
-            FixedSize: 0
-        );
     }
 
-    private static bool HasCustomAttribute(MemberInfo member, string attributeName)
-    {
-        return member.GetCustomAttributes().Any(a =>
-            a.GetType().Name == attributeName ||
-            a.GetType().FullName == attributeName ||
-            a.GetType().Name == attributeName + "Attribute");
-    }
-
-    private static int GetAttributeOrder(MemberInfo member, string attributeName)
-    {
-        CustomAttributeData? attr = member.CustomAttributes.FirstOrDefault(a =>
-            a.AttributeType.Name == attributeName ||
-            a.AttributeType.FullName == attributeName ||
-            a.AttributeType.Name == attributeName + "Attribute");
-
-        if (attr != null && attr.ConstructorArguments.Count > 0 && attr.ConstructorArguments[0].Value is int order)
-        {
-            return order;
-        }
-
-        return 0;
-    }
-
-    private static bool HasPacketAttribute(Type type)
-    {
-        return type.GetCustomAttributes()
-                   .Any(a => a.GetType().Name is "PacketAttribute" or "Packet");
-    }
+    private static CustomAttributeData? Find(MemberInfo member, string attribute) => member.CustomAttributes
+        .FirstOrDefault(a => a.AttributeType.Name == attribute || a.AttributeType.Name == attribute + "Attribute");
 }

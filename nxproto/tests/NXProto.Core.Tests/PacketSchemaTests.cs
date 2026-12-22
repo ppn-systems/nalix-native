@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using NXProto.Core.Constants;
 using NXProto.Core.Models;
 using Xunit;
 
@@ -9,66 +8,43 @@ namespace NXProto.Core.Tests;
 
 public sealed class PacketSchemaTests
 {
+    private static readonly WireType s_int32 = new WireType.Scalar(ScalarKind.Int32);
+
     [Fact]
-    public void CalculateWireSize_SumsFixedFieldSizesCorrectly()
+    public void MinimumSize_OfAFixedPacket_IsItsSize()
     {
-        FieldSchema[] fields =
-        [
-            new("Header", "PacketHeader", "PacketHeader", "PacketHeader", 0, true, 6, true, false, null),
-            new("Id", "int", "int32_t", "i32", 1, false, 4, true, false, null),
-            new("Value", "long", "int64_t", "i64", 2, false, 8, true, false, null),
-        ];
+        PacketSchema schema = Create(new("Id", s_int32, 1), new("Value", new WireType.Scalar(ScalarKind.Int64), 2));
 
-        PacketSchema schema = new("TestPacket", "Nalix.TestPacket", 0x1000, fields, true, 18);
-
-        Assert.Equal(18, schema.CalculateWireSize());
+        Assert.Equal(6 + 4 + 8, schema.MinimumSize);
         Assert.False(schema.HasVariableFields);
     }
 
     [Fact]
-    public void HasVariableFields_IdentifiesDynamicTypes()
+    public void MinimumSize_OfVariableFields_IsTheirPrefix()
     {
-        FieldSchema[] fields =
-        [
-            new("Header", "PacketHeader", "PacketHeader", "PacketHeader", 0, true, 6, true, false, null),
-            new("Message", "string", ProtocolConstants.StringCType, "String", 1, false, 0, false, false, null),
-        ];
+        PacketSchema schema = Create(
+            new("Text", new WireType.Text(), 1),
+            new("Keys", new WireType.Sequence(new WireType.Opaque(OpaqueKind.Bytes32)), 2),
+            new("Maybe", s_int32, 3, IsNullable: true));
 
-        PacketSchema schema = new("DynamicPacket", "Nalix.DynamicPacket", 0x1001, fields, false, 0);
-
+        Assert.Equal(6 + 4 + 4 + 1, schema.MinimumSize);
         Assert.True(schema.HasVariableFields);
     }
 
     [Fact]
-    public void Validate_ThrowsOnInvalidOrEmptyName()
-    {
-        PacketSchema schema = new("", "Invalid", 0x1002, [], true, 0);
-        Assert.Throws<InvalidOperationException>(() => schema.Validate());
-    }
+    public void Validate_RejectsAMissingName()
+        => Assert.Throws<InvalidOperationException>(() => new PacketSchema("", "Invalid", 1, []).Validate());
 
     [Fact]
-    public void Validate_ThrowsOnDuplicateFieldOrders()
-    {
-        FieldSchema[] fields =
-        [
-            new("FieldA", "int", "int32_t", "i32", 1, false, 4, true, false, null),
-            new("FieldB", "int", "int32_t", "i32", 1, false, 4, true, false, null),
-        ];
-
-        PacketSchema schema = new("DuplicateOrderPacket", "Nalix.DuplicateOrderPacket", 0x1003, fields, true, 8);
-        Assert.Throws<InvalidOperationException>(() => schema.Validate());
-    }
+    public void Validate_RejectsDuplicateOrders()
+        => Assert.Throws<InvalidOperationException>(() => Create(new("A", s_int32, 1), new("B", s_int32, 1)).Validate());
 
     [Fact]
-    public void Validate_PassesOnValidSchema()
-    {
-        FieldSchema[] fields =
-        [
-            new("Header", "PacketHeader", "PacketHeader", "PacketHeader", 0, true, 6, true, false, null),
-            new("Payload", "int", "int32_t", "i32", 1, false, 4, true, false, null),
-        ];
+    public void Validate_RejectsDuplicateNames()
+        => Assert.Throws<InvalidOperationException>(() => Create(new("A", s_int32, 1), new("A", s_int32, 2)).Validate());
 
-        PacketSchema schema = new("ValidPacket", "Nalix.ValidPacket", 0x1004, fields, true, 10);
-        schema.Validate(); // Should not throw
-    }
+    [Fact]
+    public void Validate_AcceptsAValidSchema() => Create(new("A", s_int32, 1), new("B", s_int32, 2)).Validate();
+
+    private static PacketSchema Create(params FieldSchema[] fields) => new("Test", "Nalix.Test", 0x1000, [FieldSchema.Header, .. fields]);
 }

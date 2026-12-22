@@ -9,92 +9,47 @@ using NXProto.Engine.Generators;
 namespace NXProto.Cli;
 
 /// <summary>
-/// Orchestrates the analysis and code generation execution pipeline (SRP).
+/// Reads the contracts once and writes the files of every target.
 /// </summary>
 public static class GenerationRunner
 {
-    public static async Task<int> RunAsync(CliOptions options, IGeneratorFactory? customFactory = null)
+    /// <summary>Runs the generation and returns the exit code.</summary>
+    public static async Task<int> RunAsync(CliOptions options, IGeneratorFactory? factory = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        IGeneratorFactory factory = customFactory ?? new GeneratorFactory();
+        factory ??= new GeneratorFactory();
 
-        // 1. Analyze contracts
-        IContractAnalyzer analyzer;
-        string targetPath;
+        // Before anything is written, so that a failure leaves no partial output.
+        (ICodeGenerator Generator, string Directory)[] targets = [.. options.Targets.Select(t => (
+            factory.GetGenerator(t.Language) ?? throw new InvalidOperationException($"No generator for '{t.Language}'."),
+            t.Directory))];
 
-        if (!string.IsNullOrEmpty(options.ProjectPath))
-        {
-            analyzer = new RoslynProjectAnalyzer();
-            targetPath = options.ProjectPath;
-            Console.WriteLine($"Analyzing C# source project: {targetPath}");
-        }
-        else
-        {
-            analyzer = new ReflectionAssemblyAnalyzer();
-            targetPath = options.AssemblyPath!;
-            Console.WriteLine($"Analyzing compiled assembly: {targetPath}");
-        }
+        (IContractAnalyzer analyzer, string path) = options.ProjectPath is not null
+            ? ((IContractAnalyzer)new RoslynProjectAnalyzer(), options.ProjectPath)
+            : (new ReflectionAssemblyAnalyzer(), options.AssemblyPath ?? throw new ArgumentException("No contracts given.", nameof(options)));
 
-        IReadOnlyList<PacketSchema> packets = await analyzer.AnalyzeAsync(targetPath).ConfigureAwait(false);
+        Console.WriteLine($"Analyzing {path}");
+        IReadOnlyList<PacketSchema> packets = await analyzer.AnalyzeAsync(path).ConfigureAwait(false);
         Console.WriteLine($"Discovered {packets.Count} packet definition(s).\n");
 
-        // 2. Generate code per target
-        if (!string.IsNullOrEmpty(options.COutputDirectory))
+        foreach ((ICodeGenerator generator, string directory) in targets)
         {
-            ICodeGenerator? cGen = factory.GetGenerator("c");
-            if (cGen != null)
+            Console.WriteLine($"{generator.LanguageName} -> {directory}");
+            foreach (GeneratedFile file in generator.Generate(packets))
             {
-                await EmitFilesAsync(cGen, packets, options.COutputDirectory).ConfigureAwait(false);
+                await WriteAsync(file, directory).ConfigureAwait(false);
+                Console.WriteLine($"  + {Path.Combine(file.RelativePath, file.FileName)}");
             }
         }
 
-        if (!string.IsNullOrEmpty(options.RustOutputDirectory))
-        {
-            ICodeGenerator? rustGen = factory.GetGenerator("rust");
-            if (rustGen != null)
-            {
-                await EmitFilesAsync(rustGen, packets, options.RustOutputDirectory).ConfigureAwait(false);
-            }
-        }
-
-        if (!string.IsNullOrEmpty(options.TypeScriptOutputDirectory))
-        {
-            ICodeGenerator? tsGen = factory.GetGenerator("typescript");
-            if (tsGen != null)
-            {
-                await EmitFilesAsync(tsGen, packets, options.TypeScriptOutputDirectory).ConfigureAwait(false);
-            }
-        }
-
-        Console.WriteLine("Code generation completed successfully.");
+        Console.WriteLine("\nCode generation completed successfully.");
         return 0;
     }
 
-    private static async Task EmitFilesAsync(ICodeGenerator generator, IReadOnlyList<PacketSchema> packets, string outputDir)
+    private static async Task WriteAsync(GeneratedFile file, string root)
     {
-        Console.WriteLine($"Generating {generator.LanguageName} bindings...");
-        Console.WriteLine($"  Output Directory: {outputDir}");
-
-        IReadOnlyList<GeneratedFile> files = generator.Generate(packets);
-
-        string fullDir = Path.GetFullPath(outputDir);
-        _ = Directory.CreateDirectory(fullDir);
-
-        int count = 0;
-        foreach (GeneratedFile file in files)
-        {
-            string targetDir = string.IsNullOrEmpty(file.RelativePath)
-                ? fullDir
-                : Path.Combine(fullDir, file.RelativePath.TrimStart('/', '\\'));
-
-            _ = Directory.CreateDirectory(targetDir);
-            string filePath = Path.Combine(targetDir, file.FileName);
-
-            await File.WriteAllTextAsync(filePath, file.Content).ConfigureAwait(false);
-            Console.WriteLine($"  + {Path.Combine(file.RelativePath, file.FileName)}");
-            count++;
-        }
-
-        Console.WriteLine($"  Summary: Emitted {count} file(s) for {generator.LanguageName}.\n");
+        string directory = Path.Combine(Path.GetFullPath(root), file.RelativePath);
+        _ = Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, file.FileName), file.Content).ConfigureAwait(false);
     }
 }

@@ -1,0 +1,81 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using NXProto.Core.Models;
+
+namespace NXProto.Engine.Generators.Rust;
+
+/// <summary>
+/// How wire types look in Rust, and the expressions that write and read them.
+/// </summary>
+internal static class RustTypes
+{
+    /// <summary>Returns the type of a value.</summary>
+    public static string Name(WireType type) => type switch
+    {
+        WireType.Header => "PacketHeader",
+        WireType.Scalar scalar => ScalarName(scalar.Kind),
+        WireType.Opaque opaque => $"[u8; {opaque.MinimumSize}]",
+        WireType.Text or WireType.Binary => "Vec<u8>",
+        WireType.Sequence sequence => $"Vec<{Name(sequence.Element)}>",
+        _ => throw Unsupported(type)
+    };
+
+    /// <summary>Returns an expression that writes the value in <paramref name="place"/> to the writer <c>w</c>.</summary>
+    public static string Write(WireType type, string place) => Write(type, place, "&" + place);
+
+    /// <summary>Returns an expression that writes the value behind <paramref name="reference"/> to the writer <c>w</c>.</summary>
+    public static string WriteReferenced(WireType type, string reference) => Write(type, "*" + reference, reference);
+
+    /// <summary>Returns an expression that reads a value from the reader <c>r</c>, or returns the error.</summary>
+    public static string Read(WireType type) => type switch
+    {
+        WireType.Header => "PacketHeader::deserialize(&r.take::<{ PacketHeader::SIZE }>()?)?",
+        WireType.Scalar { Kind: ScalarKind.Bool } => "r.take::<1>()? != [0]",
+        WireType.Scalar scalar => $"{ScalarName(scalar.Kind)}::from_le_bytes(r.take()?)",
+        _ => ReadResult(type) + "?"
+    };
+
+    // The same as a Result, for closures.
+    private static string ReadResult(WireType type) => type switch
+    {
+        WireType.Opaque => "r.take()",
+        WireType.Text or WireType.Binary => "r.bytes()",
+        WireType.Sequence sequence => $"r.sequence({sequence.Element.MinimumSize}, |r| {ReadResult(sequence.Element)})",
+        _ => $"Ok({Read(type)})"
+    };
+
+    private static string Write(WireType type, string value, string reference) => type switch
+    {
+        WireType.Header => $"w.put(&{Receiver(reference)}.serialize_to_bytes())",
+        WireType.Scalar { Kind: ScalarKind.Bool } => $"w.put(&[{value} as u8])",
+        WireType.Scalar => $"w.put(&{Receiver(reference)}.to_le_bytes())",
+        WireType.Opaque => $"w.put({reference})",
+        WireType.Text or WireType.Binary => $"w.bytes({reference})",
+        WireType.Sequence sequence => $"w.sequence({reference}, |w, item| {WriteReferenced(sequence.Element, "item")})",
+        _ => throw Unsupported(type)
+    };
+
+    // Method calls borrow and dereference on their own.
+    private static string Receiver(string reference) => reference.TrimStart('&');
+
+    private static string ScalarName(ScalarKind kind) => kind switch
+    {
+        ScalarKind.Bool => "bool",
+        ScalarKind.UInt8 => "u8",
+        ScalarKind.Int8 => "i8",
+        ScalarKind.UInt16 => "u16",
+        ScalarKind.Int16 => "i16",
+        ScalarKind.UInt32 => "u32",
+        ScalarKind.Int32 => "i32",
+        ScalarKind.UInt64 => "u64",
+        ScalarKind.Int64 => "i64",
+        ScalarKind.UInt128 => "u128",
+        ScalarKind.Int128 => "i128",
+        ScalarKind.Single => "f32",
+        ScalarKind.Double => "f64",
+        _ => throw new NotSupportedException($"Rust has no mapping for '{kind}'.")
+    };
+
+    private static NotSupportedException Unsupported(WireType type) => new($"Rust has no mapping for '{type}'.");
+}

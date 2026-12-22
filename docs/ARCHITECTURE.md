@@ -5,14 +5,15 @@
 Nalix Native is a unified cross-platform native SDK and tooling repository designed for the Nalix binary messaging protocol.
 
 The repository is partitioned into two primary functional components:
-1. **Transport Sessions (`clients/`):** Canonical, zero-dependency C99, Rust, and TypeScript/Web transport sessions mirroring the Nalix C# SDK (`TransportSession`, `WebSocketSession`, `TcpSession`) with correlated requests, event subscriptions, status codes, and resilient connection lifecycles.
+1. **Transport Sessions (`clients/`):** One native core in Rust with a C ABI, and one TypeScript SDK for browsers and Node.js, both mirroring the Nalix C# SDK (`TransportSession`, `WebSocketSession`, `TcpSession`) with correlated requests, event subscriptions, status codes, and resilient connection lifecycles.
 2. **Protocol Generator (`nxproto/`):** A Domain-Driven Design (DDD) utility partitioned into decoupled assemblies adhering to SOLID principles for analyzing C# contracts and generating wire-compatible C, Rust, and TypeScript data models.
 
 ```mermaid
 graph TD
     subgraph Clients ["Client SDKs (Transport Sessions)"]
-        ClientC["C Client SDK: nalix_session_t / nalix_tcp_session_t"]
-        ClientRust["Rust Client SDK: TcpSession / WebSocketSession"]
+        ClientNative["Native core (nalix-native): Rust API"]
+        ClientAbi["C ABI (nalix.h): C, C++, Go, Swift, Kotlin, ..."]
+        ClientAbi --> ClientNative
         ClientTS["TypeScript Client SDK: WebSocketSession (@ppnsys/nalix-sdk)"]
     end
 
@@ -39,12 +40,22 @@ graph TD
 
 ## 2. Client SDK Architecture
 
-The client runtime libraries (`clients/c/`, `clients/rust/`, and `clients/ts/`) adopt canonical session patterns identical to Nalix C# (`Nalix.SDK`):
+The clients follow the division of the C# solution, so that a class is found at the same place in every language:
 
-### 2.1 Transport Sessions
-- **TypeScript / Web (`clients/ts/`)**: Exposes `WebSocketSession` with browser WebSocket, correlated `session.request()`, opcode subscriptions `session.on()`, `session.ping()`, and auto-reconnect.
-- **Rust (`clients/rust/`)**: Exposes `TcpSession` and `WebSocketSession` with synchronous/blocking framing, sequence tracking, and correlated requests.
-- **C99 (`clients/c/`)**: Exposes `nalix_session_t` / `nalix_tcp_session_t` with raw buffer framing and non-blocking lifecycle.
+| C# project | `clients/ts/src` | `clients/native/src` | Content |
+| :--- | :--- | :--- | :--- |
+| `Nalix.Abstractions` | `abstractions` | `abstractions` | Protocol enums, status codes, contracts |
+| `Nalix.Environment` | `environment` | `environment` | Random numbers, clock |
+| `Nalix.Codec` | `codec` | `codec` | Frames, serialization, LZ4, ciphers |
+| `Nalix.SDK` | `sdk` | `sdk` | Sessions, options, handshake, resume, reconnect |
+| - | - | `ffi` | The C ABI |
+
+### 2.1 Clients
+- **Native (`clients/native/`)**: the crate `nalix-native`, over TCP and WebSocket (also with TLS). Rust uses it directly; every other language uses the shared or static library through `include/nalix.h`. A protocol change is therefore made once.
+- **TypeScript / Web (`clients/ts/`)**: `@ppnsys/nalix-sdk` over the WebSocket of the platform. A browser offers no sockets and loads no native library, so it has an implementation of its own.
+- **C99 (`clients/c/`)**: superseded. It implements an older protocol and cannot talk to current hosts.
+
+Both current clients are tested against a real Nalix host (`tests/InteropHost`).
 
 ### 2.2 Canonical Status Codes
 Error handling strictly maps to 17 standard status codes:
@@ -103,65 +114,70 @@ classDiagram
         +string FullName
         +ushort OpCode
         +IReadOnlyList~FieldSchema~ Fields
-        +bool IsFixedSize
-        +int FixedSize
-        +CalculateWireSize() int
+        +int MinimumSize
+        +bool HasVariableFields
         +Validate() void
     }
 
     class FieldSchema {
         +string Name
-        +string CSharpType
-        +string CType
-        +string RustType
+        +WireType Type
         +int Order
-        +bool IsHeader
-        +int Size
-        +bool IsUnmanaged
         +bool IsNullable
+        +int MinimumSize
+    }
+
+    class WireType {
+        <<abstract>>
+        +int MinimumSize
+        +bool IsVariable
     }
 
     PacketSchema "1" *-- "*" FieldSchema
+    FieldSchema "1" *-- "1" WireType
+    WireType <|-- Header
+    WireType <|-- Scalar
+    WireType <|-- Opaque
+    WireType <|-- Text
+    WireType <|-- Binary
+    WireType <|-- Sequence
+    Sequence "1" *-- "1" WireType : Element
 ```
+
+`WireType` describes how a value travels and knows neither C# types nor target languages. Analyzers produce it, generators consume it.
 
 ### 3.2 Engine Layer (`NXProto.Engine`)
 
-The engine layer coordinates assembly loading, Roslyn semantic analysis, type resolution, validation, and multi-language code generation (C, Rust, TypeScript).
-
 ```mermaid
 sequenceDiagram
-    participant User as NXProto CLI
-    participant Engine as GenerationRunner
-    participant Analyzer as RoslynProjectAnalyzer
-    participant Validator as SchemaValidator
-    participant EmitterC as CCodeEmitter
-    participant EmitterRust as RustCodeEmitter
-    participant EmitterTS as TypeScriptCodeEmitter
+    participant CLI as GenerationRunner
+    participant Analyzer as RoslynProjectAnalyzer / ReflectionAssemblyAnalyzer
+    participant Builder as PacketSchemaBuilder
+    participant Resolver as WireTypeResolver
+    participant Generator as ICodeGenerator (C, Rust, TypeScript)
 
-    User->>Engine: Generate(options)
-    Engine->>Analyzer: AnalyzeAssembly(path)
-    Analyzer-->>Engine: ProtocolSchema
-    Engine->>Validator: Validate(schema)
-    Validator-->>Engine: ValidationResult (OK)
-    Engine->>EmitterC: Emit(schema)
-    EmitterC-->>Engine: packets.h / packets.c
-    Engine->>EmitterRust: Emit(schema)
-    EmitterRust-->>Engine: packets.rs
-    Engine->>EmitterTS: Emit(schema)
-    EmitterTS-->>Engine: packets.ts
-    Engine-->>User: GenerationReport (Success)
+    CLI->>Analyzer: AnalyzeAsync(path)
+    loop every packet
+        Analyzer->>Builder: Add(name, opcode, members)
+        Builder->>Resolver: Resolve(type)
+    end
+    Analyzer->>Builder: Build()
+    Builder-->>Analyzer: schemas, or an error naming every unsupported member
+    Analyzer-->>CLI: PacketSchema list
+    loop every target
+        CLI->>Generator: Generate(schemas)
+        Generator-->>CLI: GeneratedFile list
+    end
 ```
 
 ---
 
 ## 4. Cross-Platform Native Runtime Support
 
-| Runtime / Platform | Language | Supported Transports | Header Framing | Zero-Copy |
-| :--- | :--- | :--- | :--- | :--- |
-| **Web Browsers (Modern)** | TypeScript | WebSocket (`wss://`) | Little-Endian | `ArrayBufferView` |
-| **Node.js (22+) / Bun** | TypeScript | WebSocket (`wss://`) | Little-Endian | `Buffer` / `Uint8Array` |
-| **Linux (x86_64 / ARM64)** | C99 / Rust | TCP, WebSocket | Little-Endian | Yes |
-| **Windows (x86_64 / ARM64)** | C99 / Rust | TCP, WebSocket | Little-Endian | Yes |
-| **ESP-IDF (ESP32-S3 / C3)** | C99 | TCP, LwIP Socket | Little-Endian | Yes |
-| **FreeRTOS (STM32 / Cortex-M)** | C99 | TCP, FreeRTOS+TCP | Little-Endian | Yes |
-| **Zephyr RTOS** | C99 | TCP, BSD Sockets | Little-Endian | Yes |
+| Platform | Client | Transports | Checked by |
+| :--- | :--- | :--- | :--- |
+| Browsers, Node.js 22+ | `clients/ts` | WebSocket | Tests and interop on Node.js |
+| Linux x64 | `clients/native` | TCP, WebSocket, TLS | Tests and interop |
+| Linux ARM64, Windows x64, macOS ARM64 | `clients/native` | TCP, WebSocket, TLS | Tests in CI |
+| Android, iOS | `clients/native` | TCP, WebSocket, TLS | Build in CI, no test on a device |
+| Microcontrollers (ESP-IDF, FreeRTOS, Zephyr) | Generated C codecs only | - | Codecs: tests on Linux x64 |
