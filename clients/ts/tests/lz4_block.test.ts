@@ -6,8 +6,8 @@ import {
   LZ4_BLOCK_HEADER_SIZE,
   lz4DecodeBlock,
   lz4EncodeBlock,
-} from '../src/compression.js';
-import { NalixStatus, StatusCode } from '../src/status.js';
+} from '../src/index.js';
+import { NalixStatus, StatusCode } from '../src/index.js';
 import { GOLDEN_TEXT_3343, GOLDEN_RANDOM_600, GOLDEN_MIXED_4096 } from './lz4_golden.generated.js';
 
 // ---------------------------------------------------------------------------

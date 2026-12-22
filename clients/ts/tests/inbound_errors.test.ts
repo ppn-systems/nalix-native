@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WebSocketSession } from '../src/session.js';
-import { Packet, PacketFlags, PacketHeader } from '../src/packet.js';
-import { FrameCompression } from '../src/compression.js';
-import { NalixStatus, StatusCode } from '../src/status.js';
+import { WebSocketSession } from '../src/index.js';
+import { Packet, PacketFlags, PacketHeader } from '../src/index.js';
+import { FrameCompression } from '../src/index.js';
+import { NalixStatus, StatusCode } from '../src/index.js';
 
 /** Minimal WebSocket stand-in: opens on the next tick and records outbound frames. */
 class FakeWebSocket {

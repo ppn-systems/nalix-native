@@ -2,10 +2,11 @@
 
 The Nalix TypeScript SDK (`@ppnsys/nalix-sdk`) provides a high-performance binary transport SDK for modern web browsers, Node.js (22+), Next.js, Vite, Deno, and Bun runtimes.
 
-Directly aligns in naming and architecture with the Nalix C# SDK (`Nalix.SDK`), centering around transport sessions (`NalixClient` / `WebSocketSession`), correlated request/response calls, typed event subscriptions, automatic reconnection, X25519 TOFU handshake, AES-ready ChaCha20-Poly1305 encryption, LZ4 compression, mid-session Rekey, and HMAC-Keccak256 Session Resumption (`SESSION_SIGNAL`).
+Directly aligns in naming and architecture with the Nalix C# SDK (`Nalix.SDK`), centering around transport sessions (`NalixClient` / `WebSocketSession`), correlated request/response calls, typed event subscriptions, automatic reconnection, X25519 TOFU handshake, ChaCha20-Poly1305 / Salsa20-Poly1305 encryption, LZ4 compression, mid-session Rekey, and HMAC-Keccak256 Session Resumption (`SESSION_SIGNAL`).
 
-**Compatibility:** `@ppnsys/nalix-sdk` 0.2.x implements the wire protocol of **Nalix 14.4.1** (the `Nalix.*` .NET packages of
-that version are the reference). `NALIX_TARGET_VERSION` and `SDK_VERSION` are exported for diagnostics.
+**Compatibility:** `@ppnsys/nalix-sdk` 0.3.x implements the wire protocol of **Nalix 14.4.5** (the `Nalix.*` .NET packages of
+that version are the reference). Session resume needs a 14.4.4+ host; with older ones the SDK falls back to a full
+handshake. `NALIX_TARGET_VERSION` and `SDK_VERSION` are exported for diagnostics.
 
 ---
 
@@ -135,16 +136,29 @@ await next.connectWithResume();
 
 When the host drops a request under backpressure it answers with a `SYSTEM_DIRECTIVE` (`FAIL` / `RATE_LIMITED` /
 advice `RETRY`, flagged transient) that echoes the request's sequence ID. The request rejects at once instead of
-timing out:
+timing out. `details.retryAfterMs` and `details.credit` carry the server's hints when it sent any:
 
 ```typescript
 try {
   await client.request(0x0200, payload);
 } catch (err) {
-  if (err instanceof NalixStatus && err.code === StatusCode.RESOURCE_EXHAUSTED && err.details?.transient) {
-    // back off and retry
+  if (err instanceof NalixStatus && err.details?.advice === ProtocolAdvice.RETRY) {
+    console.log(`server asks to wait ${err.details.retryAfterMs ?? 0} ms`);
   }
 }
+```
+
+The SDK can retry for you, inside one overall deadline. Use it for idempotent requests: a reply can be lost after the
+server has done the work.
+
+```typescript
+await client.request(0x0200, payload, {
+  timeoutMs: 2000,        // per attempt
+  retryCount: 3,          // extra attempts after a timeout
+  retryDelayMs: 200,      // doubles, +/-20% jitter
+  retryOnRejection: true, // also when the server rejects with advice RETRY
+  deadlineMs: 10000,      // everything together
+});
 ```
 
 ### 8. Connection Close & Server Shutdown
@@ -161,6 +175,41 @@ reaches the host. The state is `SHUTDOWN` immediately; `close()` does the same w
 Hosts close connections that do not authenticate within their handshake timeout, so run `handshake()` (or
 `connectWithResume()`) right after `connect()`. `NalixClient.connect(url)` does this for you.
 
+### 9. Reconnecting, Keep-Alive and Server Trust
+
+```typescript
+const client = new NalixClient({
+  url: 'wss://example.com/ws/',
+  autoReconnect: true,
+  heartbeatIntervalMs: 15000, // ping; 3 missed PONGs drop the connection
+  serverPublicKey: loadKey(), // undefined on first use: the key is then trusted once and pinned
+  onServerKeyTrusted: (key) => storeKey(key),
+});
+
+// The server knows nothing about the old session after a full handshake: log in again before the client is "ready".
+client.onReauthenticate = () => login(client);
+
+await client.connect();
+await client.connectWithResume();
+await client.waitUntilReady(10000); // returns at once, or when a running reconnect has finished
+```
+
+`client.updateCipher(CipherSuiteType.Salsa20Poly1305)` switches the cipher of a running session.
+
+---
+
+## Source layout
+
+One package. The folders mirror the .NET projects, and imports only point downwards in this list to earlier entries
+(checked by a test):
+
+| Folder | Counterpart | Contents |
+| --- | --- | --- |
+| `src/abstractions` | `Nalix.Abstractions` | packet and header, opcodes, reasons, status codes |
+| `src/environment` | `Nalix.Environment` | sequence counter with replay window |
+| `src/codec` | `Nalix.Codec` | protocol frames, LZ4, ciphers, key schedule, frame pipeline |
+| `src/sdk` | `Nalix.SDK` | options, sessions, `extensions` (handshake, resume, rekey, ...), `internal` parts |
+
 ---
 
 ## Verification & Testing
@@ -175,7 +224,7 @@ the host cannot be reached.
 
 ## Encrypted frame layout
 
-Encrypted payloads are ChaCha20-Poly1305 envelopes: `EnvelopeHeader(12) ‖ Nonce(12) ‖ Ciphertext ‖ Tag(16)`.
+Encrypted payloads are AEAD envelopes: `EnvelopeHeader(12) ‖ Nonce(12, or 8 for Salsa20-Poly1305) ‖ Ciphertext ‖ Tag(16)`.
 The AEAD additional data is `EnvelopeHeader(12) ‖ Nonce(12) ‖ FrameHeader(6)`, where the frame header is
 encoded after the sequence id is assigned and with the `ENCRYPTED` flag set, matching the Nalix host.
 `FramePipeline` does this automatically. When calling `FrameCipher.encrypt`/`decrypt` directly, pass the
