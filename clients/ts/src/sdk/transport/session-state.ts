@@ -48,7 +48,14 @@ export class SessionState {
    * Envelope sequence numbers accepted from inbound encrypted frames under the current key,
    * with the replay window.
    */
-  public readonly receiveSequence: SequenceCounter = new SequenceCounter();
+  public receiveSequence: SequenceCounter = new SequenceCounter();
+
+  /**
+   * The key before the last rekey with its own replay window. Replies the server encrypted before it read the rekey
+   * request are still on their way when the client switches. Used for receiving only, until the first frame under the
+   * new key.
+   */
+  public previousKey: { readonly secret: Uint8Array; readonly receiveSequence: SequenceCounter } | null = null;
 
   /**
    * Restarts both sequence directions at 0. Called when a new key starts: a full handshake
@@ -70,6 +77,7 @@ export class SessionState {
    */
   public installKey(key: Uint8Array): void {
     this.resetSequenceCounters();
+    this.previousKey = null;
     this.secret = key;
     this.algorithm = CipherSuiteType.Chacha20Poly1305;
     this.encryptionEnabled = false;
@@ -84,8 +92,10 @@ export class SessionState {
 
   /** Replaces the key of a live session (rekey). Token and cipher suite are kept; the counters restart. */
   public rotateKey(key: Uint8Array): void {
+    this.previousKey = this.secret && { secret: this.secret, receiveSequence: this.receiveSequence };
     this.secret = key;
-    this.resetSequenceCounters();
+    this.receiveSequence = new SequenceCounter();
+    this.sendSequence.reset();
   }
 
   /**
@@ -97,6 +107,8 @@ export class SessionState {
       this.secret.fill(0);
       this.secret = null;
     }
+    this.previousKey?.secret.fill(0);
+    this.previousKey = null;
     this.sessionToken = 0n;
     this.encryptionEnabled = false;
     this.algorithm = null;

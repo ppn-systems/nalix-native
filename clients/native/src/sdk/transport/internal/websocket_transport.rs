@@ -1,0 +1,203 @@
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::time::Instant;
+
+use tungstenite::client::{client_with_config, IntoClientRequest};
+use tungstenite::http::HeaderValue;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
+
+use super::frame_transport::FrameTransport;
+use super::socket::{io_error, Socket};
+use crate::abstractions::networking::protocols::ProtocolReason;
+use crate::abstractions::status::{NalixError, Result, StatusCode};
+use crate::sdk::options::SessionOptions;
+
+enum Stream {
+    Plain(Socket),
+    #[cfg(feature = "tls")]
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Socket>>),
+}
+
+impl Stream {
+    fn socket(&self) -> &Socket {
+        match self {
+            Self::Plain(socket) => socket,
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => &tls.sock,
+        }
+    }
+
+    fn socket_mut(&mut self) -> &mut Socket {
+        match self {
+            Self::Plain(socket) => socket,
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => &mut tls.sock,
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buf),
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => tls.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.write(buf),
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => tls.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(socket) => socket.flush(),
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => tls.flush(),
+        }
+    }
+}
+
+/// Frames as binary WebSocket messages, over TLS for `wss://`.
+pub struct WebSocketTransport {
+    ws: WebSocket<Stream>,
+}
+
+impl WebSocketTransport {
+    pub fn connect(options: &SessionOptions, host: &str, port: u16, tls: bool, deadline: Instant) -> Result<Self> {
+        let invalid = |e: &dyn std::fmt::Display| NalixError::new(StatusCode::InvalidArgument, e.to_string());
+        let mut request = options.url.as_str().into_client_request().map_err(|e| invalid(&e))?;
+        if let Some(subprotocol) = &options.subprotocol {
+            let value = HeaderValue::from_str(subprotocol).map_err(|e| invalid(&e))?;
+            request.headers_mut().insert("Sec-WebSocket-Protocol", value);
+        }
+
+        let socket = Socket::connect(host, port, deadline)?;
+        let stream = if tls { start_tls(options, host, socket)? } else { Stream::Plain(socket) };
+        let config = WebSocketConfig {
+            max_message_size: Some(options.max_message_size),
+            max_frame_size: Some(options.max_message_size),
+            ..Default::default()
+        };
+        let (mut ws, _) = client_with_config(request, stream, Some(config)).map_err(|e| match e {
+            HandshakeError::Failure(e) => ws_error("WebSocket handshake failed", e),
+            HandshakeError::Interrupted(_) => super::socket::timed_out(),
+        })?;
+        ws.get_mut().socket_mut().set_nonblocking()?;
+        Ok(Self { ws })
+    }
+}
+
+#[cfg(feature = "tls")]
+#[allow(deprecated)] // ring: the alternative, aws-lc, needs a C toolchain for every target
+fn start_tls(options: &SessionOptions, host: &str, socket: Socket) -> Result<Stream> {
+    use std::sync::Arc;
+
+    let failed = |e: &dyn std::fmt::Display| {
+        NalixError::new(StatusCode::Unavailable, format!("TLS setup failed: {e}"))
+            .with_reason(ProtocolReason::TLS_HANDSHAKE_FAILED)
+    };
+    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    for certificate in &options.extra_root_certificates {
+        roots.add(certificate.clone().into()).map_err(|e| failed(&e))?;
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| failed(&e))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = host.trim_start_matches('[').trim_end_matches(']').to_owned();
+    let name = rustls::pki_types::ServerName::try_from(name).map_err(|e| failed(&e))?;
+    let connection = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| failed(&e))?;
+    Ok(Stream::Tls(Box::new(rustls::StreamOwned::new(connection, socket))))
+}
+
+#[cfg(not(feature = "tls"))]
+fn start_tls(_options: &SessionOptions, _host: &str, _socket: Socket) -> Result<Stream> {
+    Err(NalixError::new(StatusCode::Unimplemented, "This build has no TLS support (cargo feature `tls`)"))
+}
+
+impl FrameTransport for WebSocketTransport {
+    fn socket(&self) -> &TcpStream {
+        self.ws.get_ref().socket().tcp()
+    }
+
+    fn queue(&mut self, frame: Vec<u8>) -> Result<()> {
+        match self.ws.write(Message::Binary(frame)) {
+            Ok(()) => Ok(()),
+            // The frame is buffered; flush() writes the rest.
+            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(ws_error("Connection lost", e)),
+        }
+    }
+
+    fn flush(&mut self) -> Result<bool> {
+        match self.ws.flush() {
+            Ok(()) => Ok(true),
+            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(ws_error("Connection lost", e)),
+        }
+    }
+
+    fn receive(&mut self) -> Result<Option<Vec<u8>>> {
+        loop {
+            match self.ws.read() {
+                Ok(Message::Binary(frame)) => return Ok(Some(frame)),
+                Ok(Message::Close(frame)) => {
+                    let _ = self.ws.flush(); // answers the close frame
+                    return Err(closed(frame));
+                }
+                Ok(_) => {} // text is not part of the protocol; pings are answered by the library
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(ws_error("Connection lost", e)),
+            }
+        }
+    }
+
+    fn begin_close(&mut self) -> Result<()> {
+        let frame = CloseFrame { code: CloseCode::Normal, reason: "Client disconnected".into() };
+        match self.ws.close(Some(frame)) {
+            Ok(()) => Ok(()),
+            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(ws_error("Closing failed", e)),
+        }
+    }
+}
+
+/// The error requests fail with when the server closed the connection. Nalix hosts send 1000 for a normal close, 1001
+/// when they shut down and 1009 for a message above their limit.
+fn closed(frame: Option<CloseFrame>) -> NalixError {
+    let (code, text) = frame.map_or((1005, String::new()), |f| (u16::from(f.code), f.reason.into_owned()));
+    let (status, reason, transient) = match code {
+        1001 => (StatusCode::Unavailable, ProtocolReason::SERVER_SHUTDOWN, true),
+        1008 => (StatusCode::PermissionDenied, ProtocolReason::FORBIDDEN, false),
+        1009 => (StatusCode::ResourceExhausted, ProtocolReason::MESSAGE_TOO_LARGE, false),
+        1011 => (StatusCode::Internal, ProtocolReason::INTERNAL_ERROR, false),
+        _ => (StatusCode::Unavailable, ProtocolReason::REMOTE_CLOSED, false),
+    };
+    let mut error =
+        NalixError::new(status, format!("The server closed the connection ({code} {text})")).with_reason(reason);
+    error.details.transient = transient;
+    error.details.close_code = Some(code);
+    error
+}
+
+fn ws_error(what: &str, error: WsError) -> NalixError {
+    match error {
+        WsError::Io(e) => io_error(what, &e),
+        WsError::ConnectionClosed | WsError::AlreadyClosed => closed(None),
+        WsError::Capacity(e) => NalixError::new(StatusCode::ResourceExhausted, format!("{what}: {e}"))
+            .with_reason(ProtocolReason::MESSAGE_TOO_LARGE),
+        e => {
+            NalixError::new(StatusCode::Unavailable, format!("{what}: {e}")).with_reason(ProtocolReason::PROTOCOL_ERROR)
+        }
+    }
+}

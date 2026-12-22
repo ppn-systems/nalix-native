@@ -3,7 +3,7 @@ import { ControlType, ProtocolOpCode, ProtocolReason } from '../../../abstractio
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { decodeDirective, directiveToStatus } from '../../../codec/protocol-frames/directive.js';
 import { FramePipeline } from '../../../codec/transforms/frame-pipeline.js';
-import { STREAM_REPLAY_WINDOW } from '../../../environment/sequencing/sequence-counter.js';
+import { SequenceCounter, STREAM_REPLAY_WINDOW } from '../../../environment/sequencing/sequence-counter.js';
 import { SessionState } from '../session-state.js';
 import { PendingRequestManager } from './pending-request-table.js';
 import { SubscriptionManager } from './session-event-dispatcher.js';
@@ -25,6 +25,7 @@ export class InboundFrameHandler {
     let raw: Packet | undefined;
     let packet: Packet;
     let seq: number | undefined;
+    let counter: SequenceCounter;
     try {
       if (buffer.length > this._maxMessageSize) {
         throw new NalixStatus(
@@ -33,12 +34,34 @@ export class InboundFrameHandler {
         );
       }
       raw = Packet.decode(buffer);
-      ({ packet, seq } = FramePipeline.processInboundWithSeq(raw, this._state));
+      ({ packet, seq, counter } = this.open(raw));
     } catch (err: unknown) {
       this.reportFailure(err, raw);
       return null;
     }
-    return this.acceptSequence(packet, seq) ? packet : null;
+    return this.acceptSequence(packet, seq, counter) ? packet : null;
+  }
+
+  /** Decrypts and decompresses, under the key before the last rekey if the frame is a late one. */
+  private open(raw: Packet): { packet: Packet; seq: number | undefined; counter: SequenceCounter } {
+    const previous = this._state.previousKey;
+    try {
+      const opened = FramePipeline.processInboundWithSeq(raw, this._state);
+      if (opened.seq !== undefined) {
+        this._state.previousKey = null; // the server uses the new key now
+      }
+      return { ...opened, counter: this._state.receiveSequence };
+    } catch (err: unknown) {
+      if (!previous) {
+        throw err;
+      }
+      try {
+        const late = { secret: previous.secret, encryptionEnabled: true };
+        return { ...FramePipeline.processInboundWithSeq(raw, late), counter: previous.receiveSequence };
+      } catch {
+        throw err;
+      }
+    }
   }
 
   /** Routes a decoded packet: verdict on a request, reply to a request, or push to subscribers. */
@@ -68,8 +91,7 @@ export class InboundFrameHandler {
    * Replay protection, as the C# SDK's frame readers and the host do: an encrypted frame must carry a sequence
    * number newer than the last accepted one, or an unseen one inside the 32-slot window.
    */
-  private acceptSequence(packet: Packet, seq: number | undefined): boolean {
-    const counter = this._state.receiveSequence;
+  private acceptSequence(packet: Packet, seq: number | undefined, counter: SequenceCounter): boolean {
     if (!counter.isValid(seq, STREAM_REPLAY_WINDOW)) {
       // Dropped without touching pending requests: a replayed frame must not be able to fail a live request.
       this._events.dispatchError(

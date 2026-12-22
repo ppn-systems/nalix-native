@@ -1,7 +1,10 @@
 import { NalixStatus, StatusCode } from '../../abstractions/nalix-status.js';
 
-/** Upper bound accepted for OriginalLength (64 MiB), on both encode and decode. */
-export const LZ4_MAX_ORIGINAL_LENGTH = 64 * 1024 * 1024;
+/**
+ * Upper bound for OriginalLength on both encode and decode (LZ4CompressionConstants.MaxBlockSize). Hosts drop a
+ * compressed frame above it, so larger payloads travel uncompressed.
+ */
+export const LZ4_MAX_ORIGINAL_LENGTH = 256 * 1024;
 
 /**
  * The LZ4 block format cannot expand data by more than 255x. Headers claiming more than

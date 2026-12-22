@@ -49,7 +49,7 @@ export class FrameCompression {
    * [OriginalLength (4B LE) | CompressedLength (4B LE) | raw LZ4 block]
    *
    * Errors:
-   * - INVALID_ARGUMENT: header OriginalLength is non-positive or above the 64 MiB cap.
+   * - INVALID_ARGUMENT: header OriginalLength is non-positive or above LZ4_MAX_ORIGINAL_LENGTH.
    * - DATA_LOSS: CompressedLength does not equal the bytes supplied, the header claims an
    *   implausible expansion, or the block is corrupt or decodes to a size other than OriginalLength.
    */

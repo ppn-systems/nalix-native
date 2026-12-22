@@ -23,7 +23,7 @@ async function echo(session: WebSocketSession, data: Uint8Array): Promise<void> 
 
 test('interop: handshake, echo, rekey, cipher update and resume against a Nalix host', { skip: !url }, async () => {
   let trusted: Uint8Array | undefined;
-  const first = new WebSocketSession({ url: url!, onServerKeyTrusted: (key) => (trusted = key) });
+  const first = new WebSocketSession({ url: url!, maxMessageSize: 1024 * 1024, onServerKeyTrusted: (key) => (trusted = key) });
   await first.connect();
   assert.equal((await first.connectWithResume()).resumed, false);
   assert.equal(trusted?.length, 32);
@@ -31,6 +31,7 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await echo(first, new Uint8Array([1, 2, 3]));
   await echo(first, new Uint8Array(20_000).fill(7)); // compressed
   await echo(first, crypto.getRandomValues(new Uint8Array(20_000))); // incompressible
+  await echo(first, new Uint8Array(500_000).fill(7)); // above the LZ4 block limit: sent uncompressed
   assert.ok((await first.ping()) >= 0);
   assert.ok(Math.abs((await first.syncTime()).offsetMs) < 5000);
 

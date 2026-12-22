@@ -1,5 +1,10 @@
 # Nalix Native C Client SDK
 
+> **Superseded by [`clients/native`](../native), do not use it for new work.** This client cannot talk to a current Nalix
+> host: it omits the frame header from the authenticated data, fetches the server key in a way hosts do not answer, and does not
+> frame TCP messages. It also draws its keys from `rand()`, which is not secure. It is kept only as a starting point for
+> microcontrollers, which `clients/native` does not cover.
+
 The Nalix C Client SDK provides a high-performance, modular C99 transport session architecture matching Nalix C# and TypeScript implementations for embedded systems (ESP-IDF, FreeRTOS, STM32) and native POSIX/Windows applications.
 
 ## Architecture (DDD, SOLID, SRP)

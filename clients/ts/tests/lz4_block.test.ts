@@ -268,10 +268,10 @@ test('rejects out-of-range OriginalLength with INVALID_ARGUMENT', () => {
 });
 
 test('rejects implausible expansion before allocating the output', () => {
-  // 60 MiB claimed from a 20-byte block: impossible for LZ4 (max ~255:1).
+  // 200 KiB claimed from a 20-byte block: impossible for LZ4 (max ~255:1).
   const tiny = literalOnlyBlock(new Uint8Array(12));
   assert.throws(
-    () => FrameCompression.decompress(frameOf(60 * 1024 * 1024, tiny)),
+    () => FrameCompression.decompress(frameOf(200 * 1024, tiny)),
     assertStatus(StatusCode.DATA_LOSS)
   );
 });

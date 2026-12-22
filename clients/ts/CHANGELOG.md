@@ -33,6 +33,10 @@ Targets **Nalix 14.4.5** (previously 14.4.1).
 
 ### Fixed
 
+- Payloads above 256 KiB are sent uncompressed. Hosts silently drop a compressed frame that inflates past that limit, so
+  such requests ran into their timeout.
+- Replies the server encrypted just before it read a `rekey()` no longer fail with an authentication error: the previous
+  key still decrypts them, until the first frame under the new key.
 - `disconnect()` during a resume no longer reopens the connection for a fallback handshake.
 - `disconnect()` while connecting rejects `connect()` at once and the late open is ignored.
 - A drop during an automatic reconnect no longer schedules two attempts.

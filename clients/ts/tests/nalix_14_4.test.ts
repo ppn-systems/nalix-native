@@ -296,6 +296,34 @@ test('rekey: switches key and counters right after SESSION_REKEY; later frames u
   assert.equal(seq, 2, 'the counter restarted at the switch: 1 before the ACK, 2 after');
 });
 
+test('rekey: replies encrypted before the host read the request are still accepted, but not twice', async () => {
+  const oldKey = new Uint8Array(32).fill(0x23);
+  const newKey = HandshakeX25519.deriveRekeySecret(oldKey);
+  const s = new WireSession();
+  s.setSecret(oldKey);
+  const pushed: number[] = [];
+  const errors: NalixStatus[] = [];
+  s.on(0x0500, (p) => pushed.push(p.payload[0]));
+  s.onError((e) => errors.push(e as NalixStatus));
+  s.receive(serverFrame(0x0500, new Uint8Array([1]), oldKey, 40));
+
+  const done = s.rekey(1000);
+  const late = serverFrame(0x0500, new Uint8Array([2]), oldKey, 41);
+  s.receive(late);
+  s.receive(late);
+  assert.deepEqual(pushed, [1, 2]);
+  assert.equal(errors[0].details?.reason, ProtocolReason.REPLAY_DETECTED);
+
+  // The first frame under the new key retires the old one.
+  s.receive(serverFrame(0x0500, new Uint8Array([3]), newKey, 1));
+  s.receive(serverFrame(0x0500, new Uint8Array([4]), oldKey, 42));
+  assert.deepEqual(pushed, [1, 2, 3]);
+  assert.equal(errors.length, 2);
+
+  s.receive(plainFrame(ProtocolOpCode.SYSTEM_CONTROL, controlPayload(ControlType.SESSION_REKEY_ACK), s.lastSent().header.sequenceId));
+  await done;
+});
+
 test('rekey: unsent request keeps the old key; lost ACK keeps the new key', async () => {
   const oldKey = new Uint8Array(32).fill(0x22);
   const s = new WireSession();
