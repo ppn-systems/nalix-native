@@ -63,8 +63,7 @@ pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<(Packet, Option<u3
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const KEY: [u8; 32] = [7; 32];
+    use crate::environment::random::secure_random;
 
     fn encryption(key: &[u8; 32]) -> Option<Encryption<'_>> {
         Some(Encryption { key, suite: CipherSuiteType::CHACHA20_POLY1305, sequence: 3 })
@@ -72,13 +71,14 @@ mod tests {
 
     #[test]
     fn compresses_from_the_threshold_on_and_restores_the_packet() {
+        let secret = secure_random().unwrap();
         for size in [0, 511, 512, 5000] {
             let packet = Packet::new(0x0102, vec![9; size]).with_priority(2).with_sequence_id(77);
             for encrypted in [false, true] {
-                let bytes = encode(&packet, Some(512), encryption(&KEY).filter(|_| encrypted)).unwrap();
+                let bytes = encode(&packet, Some(512), encryption(&secret).filter(|_| encrypted)).unwrap();
                 assert_eq!(bytes[2] & flags::COMPRESSED != 0, size >= 512, "{size}");
                 assert_eq!(bytes[2] & flags::ENCRYPTED != 0, encrypted);
-                assert_eq!(decode(&bytes, Some(&KEY)).unwrap(), (packet.clone(), encrypted.then_some(3)));
+                assert_eq!(decode(&bytes, Some(&secret)).unwrap(), (packet.clone(), encrypted.then_some(3)));
             }
             assert_eq!(encode(&packet, None, None).unwrap(), packet.encode());
         }
@@ -86,14 +86,15 @@ mod tests {
 
     #[test]
     fn needs_the_key_and_an_untouched_frame() {
-        let bytes = encode(&Packet::new(1, b"secret"), None, encryption(&KEY)).unwrap();
-        assert!(!bytes.windows(6).any(|part| part == b"secret"));
+        let secret = secure_random().unwrap();
+        let bytes = encode(&Packet::new(1, b"hidden"), None, encryption(&secret)).unwrap();
+        assert!(!bytes.windows(6).any(|part| part == b"hidden"));
         assert_eq!(decode(&bytes, None).unwrap_err().code, StatusCode::FailedPrecondition);
         assert_eq!(decode(&bytes[..5], None).unwrap_err().code, StatusCode::OutOfRange);
         for at in 0..bytes.len() {
             let mut forged = bytes.clone();
             forged[at] ^= 0x80;
-            assert_ne!(decode(&forged, Some(&KEY)).ok().map(|d| d.1), Some(Some(3)), "byte {at} is not protected");
+            assert_ne!(decode(&forged, Some(&secret)).ok().map(|d| d.1), Some(Some(3)), "byte {at} is not protected");
         }
     }
 }

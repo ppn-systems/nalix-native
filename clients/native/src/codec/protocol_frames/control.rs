@@ -29,3 +29,21 @@ impl ControlMessage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_it_wrote_and_nothing_else() {
+        let message = ControlMessage::new(ControlType::DISCONNECT, ProtocolReason(0x0102));
+        let mut packet = message.to_packet();
+        assert_eq!(packet.payload, [2, 1, ControlType::DISCONNECT.0]);
+        assert_eq!(ControlMessage::from_packet(&packet), Some(message));
+
+        packet.payload.pop();
+        assert_eq!(ControlMessage::from_packet(&packet), None);
+        let other = Packet::new(ProtocolOpCode::SYSTEM_DIRECTIVE.0, message.to_packet().payload);
+        assert_eq!(ControlMessage::from_packet(&other), None);
+    }
+}
