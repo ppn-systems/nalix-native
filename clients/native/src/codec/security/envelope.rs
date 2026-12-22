@@ -76,14 +76,15 @@ mod tests {
 
     #[test]
     fn round_trips_and_authenticates_every_part() {
-        let key = [7u8; 32];
+        let key = secure_random().unwrap();
+        let other_key = secure_random().unwrap();
         for suite in [CipherSuiteType::CHACHA20_POLY1305, CipherSuiteType::SALSA20_POLY1305] {
             for len in [0, 1, 63, 64, 65, 1000] {
                 let plaintext = vec![0x5A; len];
                 let sealed = seal(&key, suite, 9, b"aad", &plaintext).unwrap();
                 assert_eq!(open(&key, b"aad", &sealed).unwrap(), Opened { plaintext, sequence: 9 });
                 assert!(open(&key, b"xyz", &sealed).is_err());
-                assert!(open(&[8u8; 32], b"aad", &sealed).is_err());
+                assert!(open(&other_key, b"aad", &sealed).is_err());
                 for at in 0..sealed.len() {
                     let mut forged = sealed.clone();
                     forged[at] ^= 1;
@@ -96,9 +97,10 @@ mod tests {
 
     #[test]
     fn refuses_truncated_envelopes() {
-        let sealed = seal(&[1; 32], CipherSuiteType::CHACHA20_POLY1305, 1, b"", b"hello").unwrap();
+        let key = secure_random().unwrap();
+        let sealed = seal(&key, CipherSuiteType::CHACHA20_POLY1305, 1, b"", b"hello").unwrap();
         for len in 0..sealed.len() {
-            assert!(open(&[1; 32], b"", &sealed[..len]).is_err());
+            assert!(open(&key, b"", &sealed[..len]).is_err());
         }
     }
 }
