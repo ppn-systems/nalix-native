@@ -46,4 +46,13 @@ mod tests {
         assert!(!verify_response(&secret, 6, &response_proof(&secret, 5, now)));
         assert!(!verify_response(&secret, 5, &request_proof(&secret, 5, now)));
     }
+
+    #[test]
+    fn windows_two_steps_away_are_refused() {
+        let (secret, now) = ([3u8; 32], current_window());
+        // The clock may pass into the next window between the two readings, so -2 and +3 are the nearest certain ones.
+        assert!(!verify_response(&secret, 5, &response_proof(&secret, 5, now - 2)));
+        assert!(!verify_response(&secret, 5, &response_proof(&secret, 5, now + 3)));
+        assert!(!verify_response(&[4; 32], 5, &response_proof(&secret, 5, now)));
+    }
 }

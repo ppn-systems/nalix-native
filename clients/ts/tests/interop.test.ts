@@ -23,6 +23,18 @@ async function echo(session: WebSocketSession, data: Uint8Array): Promise<void> 
   assert.deepEqual((await session.request(ECHO, payload)).payload, payload);
 }
 
+/** Frames of all sizes around the limits of LZ4 and the ciphers, which the host has to decrypt, decompress and send back. */
+async function sizes(session: WebSocketSession): Promise<void> {
+  const lengths = [...Array(80).keys(), 123, 252, 255, 256, 507, 508, 509, 1000, 4096, 65_531, 65_536];
+  for (const length of lengths) {
+    const noise = crypto.getRandomValues(new Uint8Array(length));
+    await echo(session, new Uint8Array(length).fill(7));
+    await echo(session, noise);
+    // Noise, a run and the same noise again: a long match far back.
+    await echo(session, new Uint8Array(Buffer.concat([noise, new Uint8Array(length), noise])));
+  }
+}
+
 /** The host answers with `n` packets: int32 number, bool last. */
 async function count(session: WebSocketSession, n: number): Promise<void> {
   const payload = new Uint8Array(5);
@@ -37,7 +49,7 @@ async function count(session: WebSocketSession, n: number): Promise<void> {
 
 test('interop: handshake, echo, rekey, cipher update and resume against a Nalix host', { skip: !url }, async () => {
   let trusted: Uint8Array | undefined;
-  const first = new WebSocketSession({ url: url!, maxMessageSize: 1024 * 1024, onServerKeyTrusted: (key) => (trusted = key) });
+  const first = new WebSocketSession({ url: url!, maxMessageSize: 1024 * 1024, compressionThreshold: 1, onServerKeyTrusted: (key) => (trusted = key) });
   await first.connect();
   assert.equal((await first.connectWithResume()).resumed, false);
   assert.equal(trusted?.length, 32);
@@ -46,6 +58,7 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await echo(first, new Uint8Array(20_000).fill(7)); // compressed
   await echo(first, crypto.getRandomValues(new Uint8Array(20_000))); // incompressible
   await echo(first, new Uint8Array(500_000).fill(7)); // above the LZ4 block limit: sent uncompressed
+  await sizes(first);
   await count(first, 1);
   await count(first, 200);
 
@@ -63,7 +76,7 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await first.rekey();
   await echo(first, new Uint8Array([4]));
   await first.updateCipher(CipherSuiteType.Salsa20Poly1305);
-  await echo(first, new Uint8Array(1000).fill(5));
+  await sizes(first);
   await first.updateCipher(CipherSuiteType.Chacha20Poly1305);
   await echo(first, new Uint8Array([6]));
   await first.disconnect();

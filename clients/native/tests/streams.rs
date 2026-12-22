@@ -2,8 +2,6 @@
 
 mod support;
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Arc;
@@ -270,6 +268,91 @@ fn typed_messages() {
     assert_eq!(queue.receive(Some(WAIT)).unwrap_err().code, StatusCode::DataLoss);
 }
 
+/// Messages that carry one byte.
+macro_rules! byte_message {
+    ($name:ident, $opcode:expr) => {
+        #[derive(Debug, PartialEq)]
+        struct $name {
+            value: u8,
+        }
+
+        impl $name {
+            const OPCODE: u16 = $opcode;
+            const MIN_SIZE: usize = 7;
+
+            fn encode(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+                buf[..7].copy_from_slice(&[0, 0, 0, 0, 0, 0, self.value]);
+                Ok(7)
+            }
+
+            fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
+                Ok(Self { value: buf[6] })
+            }
+        }
+
+        packet_messages!($name);
+    };
+}
+
+byte_message!(Pushed, PUSH);
+byte_message!(Start, COMPOSITE);
+byte_message!(Header, HEADER);
+byte_message!(Item, ITEM);
+
+impl StreamMessage for Item {
+    fn is_end_of_stream(&self) -> bool {
+        self.value == 2
+    }
+}
+
+/// A message that can be neither encoded nor decoded.
+#[derive(Debug)]
+struct Broken;
+
+impl Broken {
+    const OPCODE: u16 = COUNT;
+    const MIN_SIZE: usize = 6;
+
+    fn encode(&self, _: &mut [u8]) -> std::result::Result<usize, String> {
+        Err("no room".into())
+    }
+
+    fn decode(_: &[u8]) -> std::result::Result<Self, String> {
+        Err("unknown layout".into())
+    }
+}
+
+packet_messages!(Broken);
+
+#[test]
+fn messages_can_be_awaited_and_follow_a_header() {
+    let host = Host::start();
+    let session = connected(&host);
+    let other = session.clone();
+    let waiting = thread::spawn(move || other.wait_for_message(|m: &Pushed| m.value == 2, WAIT));
+    while !waiting.is_finished() {
+        session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
+        thread::sleep(ms(5));
+    }
+    assert_eq!(waiting.join().unwrap().unwrap(), Pushed { value: 2 });
+    let nothing = session.wait_for_message(|_: &Pushed| false, ms(10)).unwrap_err();
+    assert_eq!(nothing.code, StatusCode::DeadlineExceeded);
+
+    let (header, items): (Header, Vec<Item>) = session.request_with_stream(&Start { value: 0 }, WAIT).unwrap();
+    assert_eq!(header, Header { value: 7 });
+    assert_eq!(items, [0, 1, 2].map(|value| Item { value }));
+}
+
+#[test]
+fn messages_that_do_not_fit_are_refused() {
+    let host = Host::start();
+    let session = connected(&host);
+    assert_eq!(session.send_message(&Broken).unwrap_err().code, StatusCode::InvalidArgument);
+    assert_eq!(host.count(COUNT), 0, "nothing may be sent");
+    assert_eq!(Broken::from_packet(&Packet::new(ECHO, b"x")).unwrap_err().code, StatusCode::InvalidArgument);
+    assert_eq!(Broken::from_packet(&Packet::new(COUNT, b"x")).unwrap_err().code, StatusCode::DataLoss);
+}
+
 #[test]
 fn every_connection_ends_with_one_event() {
     let host = Host::start();
@@ -295,60 +378,4 @@ fn every_connection_ends_with_one_event() {
     assert_eq!(ends.recv_timeout(WAIT).unwrap(), StatusCode::Cancelled);
     assert!(ends.try_recv().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-/// Answers WebSocket upgrades with `subprotocol`, or without one, and reports what was requested.
-fn websocket_host(subprotocol: Option<&'static str>) -> (String, std::sync::mpsc::Receiver<Option<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("ws://{}/ws/", listener.local_addr().unwrap());
-    let (sender, requested) = channel();
-    thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
-            let header = |name: &str| {
-                let line = request.lines().find(|l| l.to_lowercase().starts_with(name))?;
-                Some(line.split_once(':')?.1.trim().to_owned())
-            };
-            assert!(request.starts_with("GET /ws/ "));
-            let accept = tungstenite::handshake::derive_accept_key(header("sec-websocket-key").unwrap().as_bytes());
-            let protocol = subprotocol.map_or(String::new(), |p| format!("Sec-WebSocket-Protocol: {p}\r\n"));
-            let _ = sender.send(header("sec-websocket-protocol"));
-            write!(
-                stream,
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-                 Sec-WebSocket-Accept: {accept}\r\n{protocol}\r\n"
-            )
-            .unwrap();
-            thread::spawn(move || while stream.read(&mut [0; 64]).is_ok_and(|n| n > 0) {});
-        }
-    });
-    (url, requested)
-}
-
-#[test]
-fn websocket_subprotocol_is_negotiated_or_done_without() {
-    let nalix = || Some("nalix.v1".to_owned());
-    let (url, requested) = websocket_host(Some("nalix.v1"));
-    let session = Session::new(SessionOptions::new(url)).unwrap();
-    session.connect().unwrap();
-    assert!(session.is_connected());
-    assert_eq!(requested.try_iter().collect::<Vec<_>>(), [nalix()]);
-
-    let (url, requested) = websocket_host(None);
-    let mut options = SessionOptions::new(url);
-    Session::new(options.clone()).unwrap().connect().unwrap();
-    assert_eq!(requested.try_iter().collect::<Vec<_>>(), [nalix(), None]);
-    options.subprotocol = None;
-    Session::new(options).unwrap().connect().unwrap();
-    assert_eq!(requested.try_iter().collect::<Vec<_>>(), [None]);
-
-    let (url, _requested) = websocket_host(Some("other"));
-    let error = Session::new(SessionOptions::new(url)).unwrap().connect().unwrap_err();
-    assert_eq!(error.details.reason, ProtocolReason::PROTOCOL_ERROR);
 }

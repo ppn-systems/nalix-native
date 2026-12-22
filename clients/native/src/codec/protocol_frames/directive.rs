@@ -89,3 +89,67 @@ impl Directive {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_map_to_status_codes() {
+        use ProtocolReason as R;
+        use StatusCode::*;
+        let cases: [(&[R], StatusCode); 6] = [
+            (
+                &[
+                    R::RATE_LIMITED,
+                    R::THROTTLED,
+                    R::OVERLOADED,
+                    R::RESOURCE_LIMIT,
+                    R::CONNECTION_LIMIT,
+                    R::CREDIT_EXHAUSTED,
+                    R::WINDOW_EXCEEDED,
+                    R::SLOW_CONSUMER,
+                ],
+                ResourceExhausted,
+            ),
+            (&[R::UNAUTHENTICATED, R::TOKEN_EXPIRED, R::TOKEN_REVOKED], Unauthenticated),
+            (&[R::UNAUTHORIZED, R::FORBIDDEN], PermissionDenied),
+            (&[R::TIMEOUT], DeadlineExceeded),
+            (&[R::SERVER_SHUTDOWN, R::SERVICE_UNAVAILABLE, R::MAINTENANCE], Unavailable),
+            (&[R::NONE, R::INTERNAL_ERROR], Aborted),
+        ];
+        for (reasons, code) in cases {
+            for reason in reasons {
+                assert_eq!(refusal(*reason, ControlFlags::NONE).to_error().code, code, "{reason:?}");
+            }
+        }
+        let transient = refusal(R::INTERNAL_ERROR, ControlFlags::IS_TRANSIENT).to_error();
+        assert_eq!((transient.code, transient.details.transient), (Unavailable, true));
+    }
+
+    #[test]
+    fn keeps_every_field_and_refuses_short_payloads() {
+        let directive = refusal(ProtocolReason::RATE_LIMITED, ControlFlags::IS_TRANSIENT);
+        let payload = directive.to_payload();
+        assert_eq!(payload.len(), SIZE);
+        let packet = |payload: &[u8]| Packet::new(ProtocolOpCode::SYSTEM_DIRECTIVE.0, payload);
+        assert_eq!(Directive::from_packet(&packet(&payload)).unwrap(), directive);
+        assert_eq!(Directive::from_packet(&packet(&payload[1..])).unwrap_err().code, StatusCode::DataLoss);
+        let error = directive.to_error();
+        assert_eq!((error.details.retry_after_ms, error.details.credit), (70_000, 9));
+        assert_eq!(error.details.advice, Some(ProtocolAdvice::RETRY));
+    }
+
+    #[test]
+    fn rejects_only_the_opcode_it_names() {
+        let named = refusal(ProtocolReason::FORBIDDEN, ControlFlags::NONE);
+        assert!(named.rejects(0x0102) && !named.rejects(0x0103));
+        assert!(Directive { arg0: 0, ..named }.rejects(0x0103), "0 names no opcode");
+        assert!(!Directive { control_type: ControlType::NOTICE, ..named }.rejects(0x0102));
+    }
+
+    fn refusal(reason: ProtocolReason, flags: ControlFlags) -> Directive {
+        let (control_type, advice) = (ControlType::FAIL, ProtocolAdvice::RETRY);
+        Directive { control_type, reason, advice, flags, arg0: 0x0102, arg1: 70_000, arg2: 9 }
+    }
+}

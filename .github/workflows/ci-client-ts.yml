@@ -6,12 +6,14 @@ on:
     paths:
       - 'clients/ts/**'
       - 'examples/ts/**'
+      - 'tests/**'
       - '.github/workflows/ci-client-ts.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'clients/ts/**'
       - 'examples/ts/**'
+      - 'tests/**'
       - '.github/workflows/ci-client-ts.yml'
   workflow_dispatch:
 
@@ -42,6 +44,15 @@ jobs:
 
     - name: Build and Run Tests
       run: npm test
+      working-directory: clients/ts
+
+    - name: Build and Load the Package that is Published
+      run: |
+        mkdir "$RUNNER_TEMP/package"
+        npm pack --silent --pack-destination "$RUNNER_TEMP/package"
+        cd "$RUNNER_TEMP/package"
+        npm install --silent ./*.tgz
+        node --input-type=module --eval "import { NalixClient } from '@ppnsys/nalix-sdk'; new NalixClient({ url: 'wss://example.com' });"
       working-directory: clients/ts
 
     - name: Install Example Dependencies

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 // A real Nalix host the client tests run against. Usage: Nalix.InteropHost [tcpPort] [webSocketPort]
+//    or: Nalix.InteropHost vectors <directory>, which writes the files in tests/vectors.
 // Prints READY once it listens and stops when its standard input closes.
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -9,6 +10,13 @@ using Microsoft.Extensions.Logging;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
 using Nalix.InteropHost.Handlers;
+using Nalix.InteropHost.Vectors;
+
+if (args is ["vectors", string directory])
+{
+    new VectorWriter().Write(directory);
+    return;
+}
 
 ushort tcpPort = args.Length > 0 ? ushort.Parse(args[0], CultureInfo.InvariantCulture) : (ushort)27310;
 ushort webSocketPort = args.Length > 1 ? ushort.Parse(args[1], CultureInfo.InvariantCulture) : (ushort)27312;

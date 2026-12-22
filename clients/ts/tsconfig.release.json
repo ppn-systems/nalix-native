@@ -1,0 +1,9 @@
+{
+  // What is published: without tests, and without maps, which would point to sources that are not in the package.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": ["src/**/*"]
+}

@@ -11,3 +11,25 @@
 | TypeScript | `../../tests/with-interop-host.sh npm test` |
 
 Without the host, the clients skip these tests.
+
+## Vectors
+
+The files in [`vectors`](vectors) hold what Nalix itself makes of many inputs. The Rust and TypeScript clients compare
+themselves with them in every test run, without a host. Bytes are in hexadecimal, `-` stands for none, and `refused` for
+input that Nalix does not accept.
+
+| Line | Fields |
+| :--- | :--- |
+| `lz4.txt`, `good` | payload as `unit*count` pieces joined by `+`, compressed frame |
+| `lz4.txt`, `damaged` | frame, result |
+| `cipher.txt`, `good` | key, cipher suite, sequence number, plain packet, encrypted packet |
+| `cipher.txt`, `damaged` | key, encrypted packet, result |
+| `keys.txt`, `work` | nonce, difficulty, timestamp, solution |
+| `keys.txt`, others | inputs, result |
+
+They are written again after a change to
+[`VectorWriter`](Nalix.InteropHost/Vectors/VectorWriter.cs) or an upgrade of Nalix, from this folder:
+
+```bash
+dotnet run --project Nalix.InteropHost -- vectors vectors
+```

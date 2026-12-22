@@ -142,6 +142,128 @@ fn a_rejected_resume_falls_back_to_a_handshake_on_a_new_connection() {
 }
 
 #[test]
+fn why_a_session_was_not_resumed() {
+    let host = Host::start();
+    // Establishes a session, then connects again to a host that behaves as told.
+    let reconnect = |behave: fn(&mut Behaviour), change: fn(&mut SessionOptions)| {
+        *host.behaviour.lock().unwrap() = Behaviour::default();
+        let first = connected(host.options());
+        first.disconnect();
+        behave(&mut host.behaviour.lock().unwrap());
+        let mut options = host.options();
+        options.resume_timeout = ms(50);
+        change(&mut options);
+        let session = Session::with_state(options, first.state()).unwrap();
+        session.connect_with_resume().inspect(|_| echo(&session, b"works either way"))
+    };
+    let handshake_because = |reason| ConnectOutcome { resumed: false, reason };
+
+    let no_change = |_: &mut SessionOptions| {};
+    let disabled = reconnect(|_| {}, |o| o.resume_enabled = false).unwrap();
+    assert_eq!(disabled, handshake_because(ProtocolReason::LOCAL_POLICY));
+    let ignored = reconnect(|b| b.ignore_resume = true, no_change).unwrap();
+    assert_eq!(ignored, handshake_because(ProtocolReason::TIMEOUT));
+    assert!(!reconnect(|b| b.reflect_resume_proof = true, no_change).unwrap().resumed);
+
+    // Without the fallback the reason is the error.
+    let cases: [(fn(&mut Behaviour), _, _); 3] = [
+        (|b| b.reject_resume = true, StatusCode::Unavailable, ProtocolReason::SESSION_EXPIRED),
+        (|b| b.ignore_resume = true, StatusCode::Unavailable, ProtocolReason::TIMEOUT),
+        (|b| b.reflect_resume_proof = true, StatusCode::Unauthenticated, ProtocolReason::NONE),
+    ];
+    for (behave, code, reason) in cases {
+        let handshakes = host.count(ProtocolOpCode::SESSION_INIT.0);
+        let error = reconnect(behave, |o| o.resume_fallback_to_handshake = false).unwrap_err();
+        assert_eq!((error.code, error.details.reason), (code, reason));
+        assert_eq!(host.count(ProtocolOpCode::SESSION_INIT.0), handshakes + 1, "only the first connection's own");
+    }
+
+    let fresh = Session::new(host.options()).unwrap();
+    fresh.connect().unwrap();
+    assert_eq!(fresh.resume().unwrap(), ProtocolReason::SESSION_NOT_FOUND);
+}
+
+#[test]
+fn disconnecting_during_a_resume_does_not_reconnect() {
+    let host = Host::start();
+    let session = connected(host.options());
+    session.disconnect();
+    host.behaviour.lock().unwrap().ignore_resume = true;
+    let waiting = {
+        let session = session.clone();
+        thread::spawn(move || session.connect_with_resume())
+    };
+    until("the resume to arrive", || host.count(ProtocolOpCode::SESSION_SIGNAL.0) == 1);
+    let connections = host.connections();
+    session.disconnect();
+    assert_eq!(waiting.join().unwrap().unwrap_err().code, StatusCode::Cancelled);
+    assert_eq!(host.connections(), connections);
+    assert!(!session.is_connected());
+}
+
+#[test]
+fn an_unanswered_handshake_times_out() {
+    let host = Host::start();
+    host.behaviour.lock().unwrap().ignore_handshake = true;
+    let mut options = host.options();
+    options.connect_timeout = ms(100);
+    let session = Session::new(options).unwrap();
+    assert_eq!(session.connect_with_resume().unwrap_err().code, StatusCode::DeadlineExceeded);
+    assert!(!session.state().is_encrypted());
+}
+
+#[test]
+fn a_key_trusted_on_first_use_is_reported_once() {
+    let host = Host::start();
+    let (sender, trusted) = channel();
+    let mut options = host.options();
+    options.on_server_key_trusted = Some(Arc::new(move |key: &[u8; 32]| sender.send(*key).unwrap()));
+    let session = connected(options.clone());
+    session.disconnect();
+    session.connect_with_resume().unwrap();
+    assert_eq!(trusted.try_iter().collect::<Vec<_>>(), [host.public_key]);
+    // A pinned key is known already.
+    options.server_public_key = Some(host.public_key);
+    connected(options);
+    assert_eq!(trusted.try_iter().count(), 0);
+}
+
+/// Accepts one connection and writes `bytes` to it, one at a time, then keeps it open.
+fn raw_host(bytes: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("tcp://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        stream.set_nodelay(true).unwrap();
+        let _ = stream.read_exact(&mut [0; 2]); // the client is listening
+        bytes.iter().for_each(|b| stream.write_all(&[*b]).unwrap());
+        let _ = stream.read_to_end(&mut Vec::new());
+    });
+    url
+}
+
+#[test]
+fn malformed_tcp_streams_end_the_connection() {
+    let push = |payload: &[u8]| Packet::new(PUSH, payload).encode();
+    let framed = |frame: Vec<u8>| [&(frame.len() as u16 + 2).to_le_bytes()[..], &frame].concat();
+    let encrypted = Packet::new(PUSH, b"no key yet").with_flags(flags::ENCRYPTED).encode();
+    let bytes = [framed(push(b"one")), framed(encrypted), framed(push(b"two")), vec![1, 0]].concat();
+
+    let session = Session::new(SessionOptions::new(raw_host(bytes))).unwrap();
+    let packets = events(|tx| session.on_packet(move |p| tx.send(p.payload.clone()).unwrap()));
+    let errors = events(|tx| session.on_error(move |e| tx.send(e.code).unwrap()));
+    let ends = events(|tx| session.on_disconnected(move |e| tx.send(e.clone()).unwrap()));
+    session.connect().unwrap();
+    session.send(&Packet::new(ECHO, b"")).unwrap();
+    assert_eq!(packets.recv_timeout(WAIT).unwrap(), b"one");
+    assert_eq!(packets.recv_timeout(WAIT).unwrap(), b"two");
+    assert_eq!(errors.recv_timeout(WAIT).unwrap(), StatusCode::FailedPrecondition);
+    let end = ends.recv_timeout(WAIT).unwrap();
+    assert_eq!((end.code, end.details.reason), (StatusCode::DataLoss, ProtocolReason::PROTOCOL_ERROR));
+}
+
+#[test]
 fn a_reflected_resume_proof_is_refused() {
     let host = Host::start();
     let session = connected(host.options());
@@ -178,6 +300,8 @@ fn time_sync_measures_the_offset() {
     assert!(session.ping(WAIT).unwrap() < WAIT);
     let offset = session.sync_time(WAIT).unwrap().offset_ms;
     assert!((offset - 60_000.0).abs() < 1000.0, "{offset}");
+    host.behaviour.lock().unwrap().broken_clock = true;
+    assert_eq!(session.sync_time(WAIT).unwrap_err().code, StatusCode::DataLoss);
 }
 
 #[test]

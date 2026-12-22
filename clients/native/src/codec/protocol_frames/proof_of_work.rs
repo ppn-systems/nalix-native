@@ -41,3 +41,26 @@ impl ProofOfWorkChallenge {
         system_packet(ProtocolOpCode::POW_PROOF, priority::URGENT, p)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_what_the_host_would_refuse() {
+        let good = ProofOfWorkChallenge { nonce: [1; 32], difficulty: 20, timestamp_ticks: 5, mac: [2; 32] };
+        let read = |challenge: &ProofOfWorkChallenge, size: usize| {
+            let payload = challenge.to_proof_packet(7).payload;
+            ProofOfWorkChallenge::from_packet(&Packet::new(ProtocolOpCode::POW_CHALLENGE.0, &payload[..size]))
+        };
+        assert_eq!(read(&good, SIZE).unwrap(), good);
+        for (bad, size) in [
+            (good.clone(), SIZE - 1),
+            (ProofOfWorkChallenge { nonce: [0; 32], ..good.clone() }, SIZE),
+            (ProofOfWorkChallenge { mac: [0; 32], ..good.clone() }, SIZE),
+            (ProofOfWorkChallenge { timestamp_ticks: 0, ..good }, SIZE),
+        ] {
+            assert_eq!(read(&bad, size).unwrap_err().code, StatusCode::DataLoss, "{bad:?}");
+        }
+    }
+}

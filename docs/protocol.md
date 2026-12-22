@@ -61,9 +61,9 @@ which come before the key is in place, and `SESSION_REKEY_ACK`.
 
 ### Replay protection
 
-The envelope header carries a 32-bit sequence number. Each side starts at 0 with a new key, that is after a full handshake
-and after a rekey, and continues after a resume. A receiver accepts a number that is newer than the last one, or an unseen
-one at most 31 behind it. After 2^32 - 1 frames the key has to be replaced.
+The envelope header carries a 32-bit sequence number. The first frame with a new key has number 1, that is after a full
+handshake and after a rekey, and continues after a resume. A receiver accepts a number that is newer than the last one,
+or an unseen one at most 31 behind it. After 2^32 - 1 frames the key has to be replaced.
 
 ### Rekey
 

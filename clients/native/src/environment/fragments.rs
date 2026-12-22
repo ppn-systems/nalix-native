@@ -147,8 +147,48 @@ mod tests {
         assert!(assembler.add(chunks[1].clone()).is_err());
         assembler.add(chunks[0].clone()).unwrap();
         assert!(assembler.add(chunks[2].clone()).is_err());
+        // A stream with an error is forgotten: its next chunk has no first one.
+        assert!(assembler.add(chunks[1].clone()).is_err());
         let mut small = FragmentAssembler::new(MAX_CHUNK_SIZE);
         small.add(chunks[0].clone()).unwrap();
         assert!(small.add(chunks[1].clone()).is_err());
+    }
+
+    #[test]
+    fn rejects_impossible_headers() {
+        let chunks = split(&message(3 * MAX_CHUNK_SIZE), 1);
+        let changed = |chunk: &[u8], at: usize, value: u16| {
+            let mut chunk = chunk.to_vec();
+            chunk[at..at + 2].copy_from_slice(&value.to_le_bytes());
+            chunk
+        };
+        let mut assembler = FragmentAssembler::new(1 << 20);
+        for (at, value) in [(6, 0), (8, chunks.len() as u16), (8, u16::MAX), (10, 0)] {
+            let error = assembler.add(changed(&chunks[0], at, value)).unwrap_err();
+            assert_eq!(error.code, StatusCode::DataLoss);
+            assert!(error.message.contains("invalid header"), "{}", error.message);
+        }
+        assembler.add(chunks[0].clone()).unwrap();
+        let error = assembler.add(changed(&chunks[1], 10, 9)).unwrap_err();
+        assert!(error.message.contains("chunk count changed"), "{}", error.message);
+        // Shorter than a chunk header: an ordinary frame, whatever its flags say.
+        let short = vec![0, 0, flags::FRAGMENTED, 0, 0, 0];
+        assert_eq!(assembler.add(short.clone()).unwrap(), Some(short));
+    }
+
+    #[test]
+    fn bounds_the_open_streams() {
+        let first = |id| split(&message(MAX_CHUNK_SIZE + 1), id).remove(0);
+        let mut assembler = FragmentAssembler::new(1 << 20);
+        let ids = 1..=MAX_OPEN_STREAMS as u16;
+        ids.clone().for_each(|id| assert_eq!(assembler.add(first(id)).unwrap(), None));
+        let error = assembler.add(first(ids.end() + 1)).unwrap_err();
+        assert!(error.message.contains("too many open streams"), "{}", error.message);
+        // One that finishes makes room, and so does one that is too old.
+        assembler.add(split(&message(MAX_CHUNK_SIZE + 1), 1).remove(1)).unwrap().unwrap();
+        assembler.add(first(ids.end() + 1)).unwrap();
+        assembler.streams.get_mut(&2).unwrap().last_activity -= STREAM_TIMEOUT + STREAM_TIMEOUT;
+        assembler.add(first(ids.end() + 2)).unwrap();
+        assert!(!assembler.streams.contains_key(&2));
     }
 }

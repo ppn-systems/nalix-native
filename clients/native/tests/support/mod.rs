@@ -56,6 +56,11 @@ pub struct Behaviour {
     /// Answers a resume with the proof the client sent, as an attacker without the key could.
     pub reflect_resume_proof: bool,
     pub ignore_pings: bool,
+    pub ignore_resume: bool,
+    /// Never answers SESSION_INIT.
+    pub ignore_handshake: bool,
+    /// Answers a time sync with a time before 1970.
+    pub broken_clock: bool,
 }
 
 pub struct Host {
@@ -224,6 +229,9 @@ impl Peer {
                     _ => ControlType::TIMESYNCRESPONSE,
                 };
                 message.unix_ms += 60_000;
+                if self.shared.behaviour.lock().unwrap().broken_clock {
+                    message.unix_ms = -1;
+                }
                 self.reply(&p, p.opcode(), &message.to_packet().payload, false);
             }
             _ => self.application(&p),
@@ -335,6 +343,9 @@ impl Peer {
     }
 
     fn challenge(&mut self, p: &Packet) {
+        if self.shared.behaviour.lock().unwrap().ignore_handshake {
+            return;
+        }
         let (pow, zero_key) = {
             let b = self.shared.behaviour.lock().unwrap();
             (b.pow_difficulty > 0, b.zero_ephemeral_key)
@@ -369,6 +380,9 @@ impl Peer {
     }
 
     fn resume(&mut self, p: &Packet) {
+        if self.shared.behaviour.lock().unwrap().ignore_resume {
+            return;
+        }
         let request = ResumeMessage::from_packet(p).unwrap();
         let session = self.shared.session.lock().unwrap().clone();
         let (reject, reflect) = {

@@ -33,6 +33,17 @@ fn count(session: &Session, n: i32) {
     assert_eq!(values, (0..n).collect::<Vec<_>>());
 }
 
+/// Frames of all sizes around the limits of LZ4 and the ciphers, which the host has to decrypt, decompress and send back.
+fn sizes(session: &Session) {
+    for size in (0..80).chain([123, 252, 255, 256, 507, 508, 509, 1000, 4096, 65_531, 65_536, 70_000]) {
+        let noise: Vec<u8> = (0..size / 32 + 1).flat_map(|_| secure_random::<32>().unwrap()).take(size).collect();
+        echo(session, &vec![7; size]);
+        echo(session, &noise);
+        // Noise, a run and the same noise again: a long match far back.
+        echo(session, &[noise.clone(), vec![0; size], noise].concat());
+    }
+}
+
 /// The same with the classes NxProto generates.
 fn typed(session: &Session) {
     let echo = packets::EchoPacket { data: vec![7; 5000], ..Default::default() };
@@ -45,7 +56,9 @@ fn typed(session: &Session) {
 }
 
 fn exercise(url: &str) {
-    let session = Session::new(SessionOptions::new(url)).unwrap();
+    let mut options = SessionOptions::new(url);
+    options.compression_threshold = Some(1);
+    let session = Session::new(options).unwrap();
     assert!(!session.connect_with_resume().unwrap().resumed);
 
     echo(&session, b"hello");
@@ -53,6 +66,7 @@ fn exercise(url: &str) {
         echo(&session, &(0..size).map(|i| (i / 50) as u8).collect::<Vec<_>>());
         echo(&session, &(0..size / 32).flat_map(|_| secure_random::<32>().unwrap()).collect::<Vec<_>>());
     }
+    sizes(&session);
     count(&session, 1);
     count(&session, 200);
     typed(&session);
@@ -63,6 +77,7 @@ fn exercise(url: &str) {
     echo(&session, b"new key");
     session.update_cipher(CipherSuiteType::SALSA20_POLY1305, WAIT).unwrap();
     echo(&session, b"new cipher");
+    sizes(&session);
     session.update_cipher(CipherSuiteType::CHACHA20_POLY1305, WAIT).unwrap();
     session.disconnect();
 

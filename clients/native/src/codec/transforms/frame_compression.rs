@@ -81,4 +81,11 @@ mod tests {
             assert!(decompress(&with_original(original)).is_err(), "{original}");
         }
     }
+
+    #[test]
+    fn a_tiny_frame_cannot_claim_a_huge_original() {
+        let mut frame = compress(&[7u8; 1000]).unwrap();
+        frame[..4].copy_from_slice(&(MAX_ORIGINAL_SIZE as i32).to_le_bytes());
+        assert!(decompress(&frame).unwrap_err().message.contains("implausible"));
+    }
 }

@@ -3,6 +3,7 @@
   "version": "0.3.0",
   "description": "Nalix Native TypeScript / JavaScript Client SDK for Web Browsers and Node.js runtimes",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "exports": {
@@ -27,7 +28,8 @@
   "scripts": {
     "build": "tsc",
     "test": "tsc && node --test dist/tests/**/*.test.js",
-    "prepack": "npm run build"
+    "build:release": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.release.json --declaration false --removeComments && tsc -p tsconfig.release.json --emitDeclarationOnly",
+    "prepack": "npm run build:release"
   },
   "keywords": [
     "nalix",

@@ -197,11 +197,13 @@ impl FrameTransport for WebSocketTransport {
 }
 
 /// The error requests fail with when the server closed the connection. Nalix hosts send 1000 for a normal close, 1001
-/// when they shut down and 1009 for a message above their limit.
+/// when they shut down and 1009 for a message above their limit. 1006 stands for a connection that broke off without a
+/// close frame.
 fn closed(frame: Option<CloseFrame>) -> NalixError {
     let (code, text) = frame.map_or((1005, String::new()), |f| (u16::from(f.code), f.reason.into_owned()));
     let (status, reason, transient) = match code {
         1001 => (StatusCode::Unavailable, ProtocolReason::SERVER_SHUTDOWN, true),
+        1006 => (StatusCode::Unavailable, ProtocolReason::CONNECTION_RESET, true),
         1008 => (StatusCode::PermissionDenied, ProtocolReason::FORBIDDEN, false),
         1009 => (StatusCode::ResourceExhausted, ProtocolReason::MESSAGE_TOO_LARGE, false),
         1011 => (StatusCode::Internal, ProtocolReason::INTERNAL_ERROR, false),
@@ -214,9 +216,15 @@ fn closed(frame: Option<CloseFrame>) -> NalixError {
     error
 }
 
+fn broken_off() -> NalixError {
+    closed(Some(CloseFrame { code: CloseCode::Abnormal, reason: "no close frame".into() }))
+}
+
 fn ws_error(what: &str, error: WsError) -> NalixError {
     match error {
+        WsError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof => broken_off(),
         WsError::Io(e) => io_error(what, &e),
+        WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => broken_off(),
         WsError::ConnectionClosed | WsError::AlreadyClosed => closed(None),
         WsError::Capacity(e) => NalixError::new(StatusCode::ResourceExhausted, format!("{what}: {e}"))
             .with_reason(ProtocolReason::MESSAGE_TOO_LARGE),
