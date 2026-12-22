@@ -5,8 +5,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tcp_port="${NALIX_INTEROP_TCP_PORT:-57310}"
-ws_port="${NALIX_INTEROP_WS_PORT:-57312}"
+# Below the range the system hands out for outgoing connections, so that no leftover connection holds them.
+tcp_port="${NALIX_INTEROP_TCP_PORT:-27310}"
+ws_port="${NALIX_INTEROP_WS_PORT:-27312}"
 work="$(mktemp -d)"
 
 dotnet build -c Release --nologo -v quiet -clp:ErrorsOnly "$root/InteropHost/InteropHost.csproj"
@@ -30,5 +31,6 @@ for _ in $(seq 100); do
   kill -0 "$host" 2>/dev/null || { cat "$work"/std* >&2; exit 1; }
   sleep 0.1
 done
+grep -q READY "$work/stdout" || { echo "The Nalix host did not start" >&2; exit 1; }
 
 NALIX_INTEROP_TCP="tcp://127.0.0.1:$tcp_port" NALIX_INTEROP_WS="ws://127.0.0.1:$ws_port/ws" "$@" 9>&-

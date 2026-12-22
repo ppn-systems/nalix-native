@@ -1,5 +1,5 @@
 /**
- * Runs against a real Nalix host (tests/InteropHost). Set NALIX_INTEROP_WS, for example ws://127.0.0.1:57312/ws;
+ * Runs against a real Nalix host (tests/InteropHost). Set NALIX_INTEROP_WS, for example ws://127.0.0.1:27312/ws;
  * skipped otherwise.
  */
 import { test } from 'node:test';

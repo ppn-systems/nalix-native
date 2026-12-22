@@ -5,8 +5,8 @@ using Microsoft.Extensions.Logging;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
 
-ushort tcpPort = args.Length > 0 ? ushort.Parse(args[0]) : (ushort)57310;
-ushort webSocketPort = args.Length > 1 ? ushort.Parse(args[1]) : (ushort)57312;
+ushort tcpPort = args.Length > 0 ? ushort.Parse(args[0]) : (ushort)27310;
+ushort webSocketPort = args.Length > 1 ? ushort.Parse(args[1]) : (ushort)27312;
 
 using ILoggerFactory loggerFactory = LoggerFactory.Create(static builder => builder
     .SetMinimumLevel(Environment.GetEnvironmentVariable("INTEROP_LOG") is { } level ? Enum.Parse<LogLevel>(level) : LogLevel.Warning)
@@ -31,6 +31,8 @@ _ = Task.Run(() =>
 });
 
 Task running = app.RunAsync(stop.Token);
-await Task.Delay(500);
-Console.WriteLine("READY");
+if (await Task.WhenAny(running, Task.Delay(500)) != running)
+{
+    Console.WriteLine("READY");
+}
 await running;
