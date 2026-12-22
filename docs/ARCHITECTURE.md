@@ -53,9 +53,8 @@ The clients follow the division of the C# solution, so that a class is found at 
 ### 2.1 Clients
 - **Native (`clients/native/`)**: the crate `nalix-native`, over TCP and WebSocket (also with TLS). Rust uses it directly; every other language uses the shared or static library through `include/nalix.h`. A protocol change is therefore made once.
 - **TypeScript / Web (`clients/ts/`)**: `@ppnsys/nalix-sdk` over the WebSocket of the platform. A browser offers no sockets and loads no native library, so it has an implementation of its own.
-- **C99 (`clients/c/`)**: superseded. It implements an older protocol and cannot talk to current hosts.
 
-Both current clients are tested against a real Nalix host (`tests/InteropHost`).
+Both clients are tested against a real Nalix host (`tests/InteropHost`).
 
 ### 2.2 Canonical Status Codes
 Error handling strictly maps to 17 standard status codes:

@@ -29,10 +29,9 @@ nalix-native/
 │   │   ├── src/                  # abstractions, environment, codec, sdk, ffi
 │   │   ├── include/nalix.h       # C ABI
 │   │   └── tests/                # Session, C ABI and interop tests
-│   ├── ts/                       # TypeScript / Web SDK (@ppnsys/nalix-sdk)
-│   │   ├── src/                  # abstractions, environment, codec, sdk
-│   │   └── tests/                # Unit and interop tests
-│   └── c/                        # Superseded C99 SDK: does not work with current hosts
+│   └── ts/                       # TypeScript / Web SDK (@ppnsys/nalix-sdk)
+│       ├── src/                  # abstractions, environment, codec, sdk
+│       └── tests/                # Unit and interop tests
 │
 ├── nxproto/                      # Protocol contract code generator (C#, C, Rust, TypeScript)
 │   ├── src/

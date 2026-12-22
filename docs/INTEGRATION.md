@@ -157,7 +157,7 @@ The generated code only converts packets. To talk to a host, use a client SDK, w
 | :--- | :--- |
 | Linux, Windows, macOS, Android, iOS | [`clients/native`](../clients/native): the Rust crate `nalix-native`, or its C ABI `nalix.h` for C, C++, Go, Swift, Kotlin and others |
 | Browsers, Node.js | [`clients/ts`](../clients/ts): `@ppnsys/nalix-sdk` |
-| Microcontrollers | None that works with current hosts. [`clients/c`](../clients/c) implements an older protocol. |
+| Microcontrollers | None. The generated code works there, but the session has to be written by hand. |
 
 A generated packet, header included, is what these SDKs send and deliver as a packet.
 

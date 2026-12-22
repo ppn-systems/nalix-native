@@ -87,8 +87,8 @@ function assertStatus(code: StatusCode) {
 
 // ---------------------------------------------------------------------------
 // Golden vectors: frames produced by the reference LZ4 encoder (LZ4_compress_default,
-// the same library and header layout as clients/c/src/compression.c). The hex lives in
-// lz4_golden.generated.ts; tests/golden/lz4_golden_gen.c regenerates it.
+// built by tests/golden/lz4_golden_gen.c). The hex lives in
+// lz4_golden.generated.ts.
 // ---------------------------------------------------------------------------
 
 test('golden: text-3343 frame from the reference encoder decodes to the exact bytes', () => {

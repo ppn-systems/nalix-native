@@ -1,0 +1,35 @@
+name: CI Generated C Codecs
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'examples/c/**'
+      - '.github/workflows/ci-examples-c.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'examples/c/**'
+      - '.github/workflows/ci-examples-c.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-examples-c-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test-c:
+    name: Build & Verify Generated C Codecs (GCC)
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Compile and Run Generated C Codec Tests
+      run: |
+        gcc -Wall -Wextra -Werror -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packet_test.c -o packet_test
+        ./packet_test
