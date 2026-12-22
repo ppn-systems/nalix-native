@@ -402,20 +402,22 @@ fn keep_alive_drops_a_silent_connection() {
 
 #[test]
 fn connecting_fails_with_the_reason() {
-    let connect = |url: &str| {
+    let connect = |url: &str, timeout: u64| {
         let mut options = SessionOptions::new(url);
-        options.connect_timeout = ms(300);
+        options.connect_timeout = ms(timeout);
         Session::new(options).unwrap().connect().unwrap_err()
     };
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    assert_eq!(connect(&format!("tcp://127.0.0.1:{port}")).details.reason, ProtocolReason::CONNECTION_REFUSED);
+    // Windows tries a closed port again for about two seconds before it reports the refusal.
+    let refused = connect(&format!("tcp://127.0.0.1:{port}"), 10_000);
+    assert_eq!(refused.details.reason, ProtocolReason::CONNECTION_REFUSED);
     for url in ["", "127.0.0.1", "http://x/", "tcp://127.0.0.1", "ws://"] {
-        assert_eq!(connect(url).code, StatusCode::InvalidArgument, "{url}");
+        assert_eq!(connect(url, 300).code, StatusCode::InvalidArgument, "{url}");
     }
     // Accepts the connection but never answers the WebSocket handshake.
     let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let started = Instant::now();
-    let error = connect(&format!("ws://{}/ws", mute.local_addr().unwrap()));
+    let error = connect(&format!("ws://{}/ws", mute.local_addr().unwrap()), 300);
     assert_eq!(error.code, StatusCode::DeadlineExceeded);
     assert!(started.elapsed() < ms(1500));
 }
