@@ -7,6 +7,10 @@ authors = ["PPN Systems"]
 description = "Nalix client core: a Rust SDK and a native library with a C ABI, built from one code base for every platform"
 license = "Apache-2.0"
 repository = "https://github.com/ppn-systems/nalix-native"
+keywords = ["nalix", "networking", "websocket", "client", "realtime"]
+categories = ["network-programming", "api-bindings"]
+# The tests need files from the rest of the repository.
+include = ["/src", "/include", "/build.rs", "/README.md", "/CHANGELOG.md"]
 
 [lib]
 name = "nalix"

@@ -5,7 +5,7 @@ How to use the crate [`nalix-native`](../../clients/native), whose library is na
 
 ```toml
 [dependencies]
-nalix-native = { git = "https://github.com/ppn-systems/nalix-native" }
+nalix-native = "0.2"
 ```
 
 ## Sessions

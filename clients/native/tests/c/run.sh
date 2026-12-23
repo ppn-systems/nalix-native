@@ -1,19 +1,39 @@
 #!/usr/bin/env bash
-# Builds the library and runs the C test against its shared and its static form. C++ only has to accept the header.
+# Runs the C test against the shared and the static library. C++ only has to accept the header.
+#
+# Without an argument the library is built first. With one, it is a folder made by scripts/package-native.py.
 set -euo pipefail
+[[ $# -gt 0 ]] && package="$(cd "$1" && pwd)"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-cargo build --release --quiet
-out="${CARGO_TARGET_DIR:-target}/release"
-flags=(-Wall -Wextra -Werror -pedantic -Iinclude -Itests/c/packets)
+
+if [[ -n "${package:-}" ]]; then
+    include="$package/include" libraries="$package/lib"
+    out="$(mktemp -d)"
+else
+    cargo build --release --quiet
+    out="${CARGO_TARGET_DIR:-$PWD/target}/release"
+    include="$PWD/include" libraries="$out"
+fi
+
+read -ra flags <<< "${CFLAGS:-}"
+flags+=(-Wall -Wextra -Werror -pedantic "-I$include" -Itests/c/packets)
 sources=(tests/c/interop.c tests/c/packets/packets.c tests/c/packets/packets_client.c)
 
-system_libs=(-lpthread -lm)
-[[ "$(uname)" == Linux ]] && system_libs+=(-ldl)
-[[ "$(uname)" == Darwin ]] && system_libs+=(-framework Security -framework CoreFoundation)
+shared=("-L$libraries" -lnalix "-Wl,-rpath,$libraries")
+static=("$libraries/libnalix.a" -lpthread -lm)
+case "$(uname)" in
+    Linux) static+=(-ldl) ;;
+    Darwin) static+=(-framework Security -framework CoreFoundation) ;;
+    *)
+        flags+=(-D_CRT_SECURE_NO_WARNINGS)
+        shared=("$libraries/nalix.dll.lib")
+        static=("$libraries/nalix.lib" -lws2_32 -lntdll -luserenv -lbcrypt -ladvapi32 -ldbghelp)
+        PATH="$package/bin:$PATH" ;;
+esac
 
-"${CC:-cc}" -std=c99 "${flags[@]}" "${sources[@]}" -L"$out" -lnalix -Wl,-rpath,"$PWD/$out" -o "$out/c-interop-shared"
-"${CC:-cc}" -std=c99 "${flags[@]}" "${sources[@]}" "$out/libnalix.a" "${system_libs[@]}" -o "$out/c-interop-static"
+"${CC:-cc}" -std=c99 "${flags[@]}" "${sources[@]}" "${shared[@]}" -o "$out/c-interop-shared.exe"
+"${CC:-cc}" -std=c99 "${flags[@]}" "${sources[@]}" "${static[@]}" -o "$out/c-interop-static.exe"
 echo '#include "packets_client.h"' | "${CXX:-c++}" "${flags[@]}" -x c++ -fsyntax-only -
 
-"$out/c-interop-shared"
-"$out/c-interop-static"
+"$out/c-interop-shared.exe"
+"$out/c-interop-static.exe"

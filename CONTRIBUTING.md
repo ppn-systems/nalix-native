@@ -50,6 +50,19 @@ A change to a session also has to pass the [interop tests](tests/README.md).
 - **Documentation is part of the change.** READMEs introduce, guides explain, and the changelog of the project says what
   is different for users.
 
+## Releases
+
+For maintainers. Set the version in the project and its changelog, merge, then push a tag:
+
+| Tag | Releases |
+| :--- | :--- |
+| `v*` | Everything |
+| `native-v*` | The library for C, and the crate; the tag has to match `clients/native/Cargo.toml` |
+| `nxproto-v*` | The `nxproto` programs |
+
+The npm package follows a published GitHub release named `v*` or `ts-v*`. The secrets `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`
+allow publishing to crates.io and npm; without one, that step is left out with a warning.
+
 ## Pull requests
 
 Branch off `main` and keep one subject per pull request. Commit messages follow

@@ -3,7 +3,33 @@
 How to use the native client from C, and from every language that can call C: C++, Go, Swift, Kotlin, Python, game engines.
 [`nalix.h`](../../clients/native/include/nalix.h) documents every function.
 
-## Building the library
+## Getting the library
+
+Take `libnalix-<platform>.zip` for Windows x64, or Linux and macOS on x64 or ARM64, from the
+[releases](https://github.com/ppn-systems/nalix-native/releases).
+
+| Folder | Content |
+| :--- | :--- |
+| `include` | `nalix.h` |
+| `lib` | The shared library (`libnalix.so`, `libnalix.dylib`) and the static one (`libnalix.a`); on Windows `nalix.dll.lib` to link with the DLL and `nalix.lib`, the static library |
+| `bin` | `nalix.dll`, on Windows only |
+
+With the shared library, on Linux and macOS:
+
+```bash
+cc app.c -Ilibnalix/include -Llibnalix/lib -lnalix -Wl,-rpath,"$PWD/libnalix/lib" -o app
+```
+
+The static library needs a few libraries of the system:
+
+| | |
+| :--- | :--- |
+| Linux | `-lpthread -lm -ldl` |
+| macOS | `-framework Security -framework CoreFoundation` |
+| Windows | `ws2_32 ntdll userenv bcrypt advapi32 dbghelp` |
+
+For any other platform, Android and iOS among them, build it with [Rust](https://rustup.rs). Add `--target` for a platform
+other than your own:
 
 ```bash
 cargo build --release --manifest-path clients/native/Cargo.toml

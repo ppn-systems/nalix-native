@@ -26,7 +26,7 @@ UDP is not supported.
 
 | | Needs |
 | :--- | :--- |
-| Native client | Rust 1.85 |
+| Native client | The released libraries need nothing but Windows, macOS 11, or Linux with glibc 2.28 (Debian 10, Ubuntu 20.04, RHEL 8) or later. Rust 1.85 to build it. |
 | TypeScript client | An ES2022 runtime with `WebSocket` |
 | NxProto | The released programs are native code for Windows x64, and Linux and macOS on x64 and ARM64. The .NET 10 SDK has to be installed for them to read contracts. |
 | Generated C | C99, or C++ |

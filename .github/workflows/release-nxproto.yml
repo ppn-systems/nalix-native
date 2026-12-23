@@ -77,6 +77,10 @@ jobs:
     name: Create GitHub Release
     needs: build-binaries
     runs-on: ubuntu-latest
+    # Shared with the other workflows that a tag starts, so that they do not create the release twice.
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
     steps:
     - name: Download Artifacts
       uses: actions/download-artifact@v4

@@ -1,0 +1,143 @@
+name: CD Release Native Client
+
+# Tags: `v*` for the whole repository, `native-v*` for the native client alone. Anything else only builds and tries.
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'native-v*'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'clients/native/Cargo.*'
+      - 'clients/native/build.rs'
+      - 'clients/native/include/**'
+      - 'clients/native/src/ffi/**'
+      - 'clients/native/tests/c/**'
+      - 'scripts/package-native.py'
+      - '.github/workflows/release-native.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-native-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: The tag has to be the version in Cargo.toml
+      if: startsWith(github.ref, 'refs/tags/native-v')
+      run: |
+        version="$(sed -n 's/^version = "\(.*\)"/\1/p' clients/native/Cargo.toml | head -1)"
+        if [ "$GITHUB_REF_NAME" != "native-v$version" ]; then
+          echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+          exit 1
+        fi
+
+  library:
+    name: Library for ${{ matrix.platform }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # The image has glibc 2.28, so the library also runs on older distributions.
+        - { platform: linux-x64, target: x86_64-unknown-linux-gnu, os: ubuntu-latest, container: 'quay.io/pypa/manylinux_2_28_x86_64' }
+        - { platform: linux-arm64, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, container: 'quay.io/pypa/manylinux_2_28_aarch64' }
+        - { platform: win-x64, target: x86_64-pc-windows-msvc, os: windows-latest, cc: clang, cxx: clang++ }
+        - { platform: osx-x64, target: x86_64-apple-darwin, os: macos-latest, cflags: '-arch x86_64' }
+        - { platform: osx-arm64, target: aarch64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.target }}
+    - name: Build and pack
+      run: |
+        python="$(command -v python3 || command -v python)"
+        "$python" scripts/package-native.py ${{ matrix.target }} ${{ matrix.platform }} dist
+    - name: Try the package
+      env:
+        CC: ${{ matrix.cc || 'cc' }}
+        CXX: ${{ matrix.cxx || 'c++' }}
+        CFLAGS: ${{ matrix.cflags }}
+      run: clients/native/tests/c/run.sh dist/libnalix-${{ matrix.platform }}
+    - uses: actions/upload-artifact@v4
+      with:
+        name: libnalix-${{ matrix.platform }}
+        path: dist/*.zip
+        if-no-files-found: error
+
+  crate:
+    name: Crate
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Check
+      working-directory: clients/native
+      run: cargo publish --locked --dry-run
+    - uses: actions/upload-artifact@v4
+      with:
+        name: crate
+        path: clients/native/target/package/*.crate
+
+  release:
+    name: Create GitHub Release
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: [ library, crate ]
+    runs-on: ubuntu-latest
+    # Shared with the other workflows that a tag starts, so that they do not create the release twice.
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: libnalix-*
+        path: artifacts
+        merge-multiple: true
+    - uses: softprops/action-gh-release@v2
+      with:
+        files: artifacts/libnalix-*.zip
+
+  publish:
+    name: Publish to crates.io
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: [ library, crate ]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Publish
+      working-directory: clients/native
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      run: |
+        if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+          echo "::warning::The secret CARGO_REGISTRY_TOKEN is not set, so the crate was not published."
+          exit 0
+        fi
+        version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+        # A published version can never be replaced. A tag for the whole repository may come without a new one.
+        if curl -fsS https://index.crates.io/na/li/nalix-native 2>/dev/null | grep -qF "\"vers\":\"$version\""; then
+          echo "::notice::nalix-native $version is on crates.io already."
+          exit 0
+        fi
+        cargo publish --locked
