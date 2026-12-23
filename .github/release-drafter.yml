@@ -1,3 +1,4 @@
+# The version comes from scripts/version.py, not from labels. These only sort the notes.
 name-template: 'v$RESOLVED_VERSION'
 tag-template: 'v$RESOLVED_VERSION'
 categories:
@@ -72,22 +73,6 @@ template: |
 
   $CHANGES
 
-  **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION
+  Changes in detail: [native client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/native/CHANGELOG.md) · [TypeScript client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/ts/CHANGELOG.md) · [NxProto](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/nxproto/CHANGELOG.md)
 
-version-resolver:
-  major:
-    labels:
-      - 'breaking-change'
-  minor:
-    labels:
-      - 'feature'
-      - 'enhancement'
-  patch:
-    labels:
-      - 'bug'
-      - 'refactor'
-      - 'performance'
-      - 'documentation'
-      - 'test'
-      - 'security'
-  default: patch
+  **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION

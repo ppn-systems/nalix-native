@@ -7,9 +7,7 @@
 <p align="center">Clients for <a href="https://github.com/ppn-systems/nalix">Nalix</a> hosts, for everything that is not .NET.</p>
 
 <p align="center">
-  <a href="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-client-native.yml"><img src="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-client-native.yml/badge.svg" alt="Native client"></a>
-  <a href="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-client-ts.yml"><img src="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-client-ts.yml/badge.svg" alt="TypeScript client"></a>
-  <a href="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-nxproto.yml"><img src="https://github.com/ppn-systems/nalix-native/actions/workflows/ci-nxproto.yml/badge.svg" alt="NxProto"></a>
+  <a href="https://github.com/ppn-systems/nalix-native/actions/workflows/ci.yml"><img src="https://github.com/ppn-systems/nalix-native/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 

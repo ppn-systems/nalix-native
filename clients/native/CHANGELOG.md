@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - Unreleased
+## 0.3.0 - Unreleased
 
 The first version of the client in Rust. It replaces the client written in C and targets **Nalix 14.4.5**.
 

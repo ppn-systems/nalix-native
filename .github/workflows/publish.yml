@@ -1,0 +1,98 @@
+name: Publish
+
+# Follows a release that someone published on GitHub: npm and crates.io. Publishing again is harmless, so after a failure
+# or a missing secret run it by hand with the tag.
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of a published release, such as v1.2.3
+        required: true
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: refs/tags/${{ env.TAG }}
+        persist-credentials: false
+    - id: version
+      run: |
+        version="$(python3 scripts/version.py)"
+        if [ "$TAG" != "v$version" ]; then
+          echo "::error::The tag is $TAG, but the projects have the version $version."
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  npm:
+    name: npm
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: refs/tags/${{ env.TAG }}
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        registry-url: https://registry.npmjs.org
+    - name: Publish
+      working-directory: clients/ts
+      env:
+        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        VERSION: ${{ needs.check.outputs.version }}
+      run: |
+        if [ -n "$(npm view "@ppnsys/nalix-sdk@$VERSION" version 2> /dev/null)" ]; then
+          echo "::notice::@ppnsys/nalix-sdk $VERSION is on npm already."
+        elif [ -z "$NODE_AUTH_TOKEN" ]; then
+          echo "::warning::The secret NPM_TOKEN is not set, so nothing was published to npm."
+        else
+          npm ci
+          # A version such as 1.0.0-rc.1 must not become what everyone gets.
+          case "$VERSION" in *-*) npm publish --tag next ;; *) npm publish ;; esac
+        fi
+
+  crates-io:
+    name: crates.io
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: refs/tags/${{ env.TAG }}
+        persist-credentials: false
+    - name: Publish
+      working-directory: clients/native
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        VERSION: ${{ needs.check.outputs.version }}
+      run: |
+        index="$(curl -sS https://index.crates.io/na/li/nalix-native)"
+        if grep -qF "\"vers\":\"$VERSION\"" <<< "$index"; then
+          echo "::notice::nalix-native $VERSION is on crates.io already."
+        elif [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+          echo "::warning::The secret CARGO_REGISTRY_TOKEN is not set, so nothing was published to crates.io."
+        else
+          cargo publish --locked
+        fi
