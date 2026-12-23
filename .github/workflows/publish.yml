@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of a published release, such as v1.2.3
+        description: Tag of a release that is published already, such as v1.2.3. Publishing a draft runs this by itself.
         required: true
 
 concurrency:
@@ -29,6 +29,15 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+    - name: Find the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # A draft has no tag yet, and nothing here can see it.
+        if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent; then
+          echo "::error::There is no published release $TAG. Publish its draft on the releases page; that starts this workflow by itself."
+          exit 1
+        fi
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: refs/tags/${{ env.TAG }}
