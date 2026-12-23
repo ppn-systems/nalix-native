@@ -57,8 +57,9 @@ For maintainers. Everything is released together, under one version.
 1. Every commit on `main` updates the draft of the next version on the
    [releases](https://github.com/ppn-systems/nalix-native/releases) page: the notes, the `nxproto` programs and the libraries
    for C, tried on each platform. A file is there as soon as it is built.
-2. **Publish the draft.** That creates the tag, and the packages go to npm and crates.io. Files that are still being built,
-   often those for macOS, are added to the published release.
+2. **Publish the draft** once it has every file you want: ten, five each of `nxproto` and `libnalix`. That creates the tag, and
+   the packages go to npm and crates.io. Files that are built later are added too, unless the repository has immutable
+   releases, which nothing can be added to.
 3. Set the next version, with a new section in the changelogs:
 
    ```bash
@@ -67,7 +68,7 @@ For maintainers. Everything is released together, under one version.
 
 As long as the version stays one that is released, commits on `main` are tested and nothing more. The secrets `NPM_TOKEN` and
 `CARGO_REGISTRY_TOKEN` allow publishing to the registries. Where one is missing that step ends with a warning; run the
-workflow *Publish* with the tag once it is there.
+workflow *Publish* with the tag once it is there. It also takes the tag of a draft, to send the packages first.
 
 The CI runs only what a change can affect. `python3 .github/scripts/ci_plan.py` prints the parts, and a new folder has to be
 added there. `CI OK` is the check that a pull request needs.

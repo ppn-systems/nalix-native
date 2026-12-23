@@ -1,8 +1,8 @@
 name: Release
 
 # Builds and tries everything a release contains. With `draft`, the notes go into the draft of the release on GitHub first,
-# and then every package as soon as it is built: a platform that takes long or fails holds nothing up. The draft can be
-# published at any time, and what is still being built follows. Called by ci.yml.
+# and then every package as soon as it is built: a platform that takes long or fails holds nothing up. What is built after the
+# draft was published follows, unless the repository has immutable releases. Called by ci.yml.
 on:
   workflow_call:
     inputs:
