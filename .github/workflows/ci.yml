@@ -95,13 +95,36 @@ jobs:
     - name: Generated Rust code
       if: matrix.name == 'native-linux'
       run: cargo test --manifest-path ../../examples/rust/Cargo.toml
-    # Here and not in a job of its own, because runners with macOS are scarce.
-    - name: Build for iOS
-      if: runner.os == 'macOS'
-      run: rustup target add aarch64-apple-ios && cargo build --release --target aarch64-apple-ios
     - uses: ./.github/actions/save-pass
       with:
         key: ${{ matrix.key }}
+
+  # Apart from the others, because a runner with macOS can take an hour to come: the release does not wait for this one.
+  # Its packages for macOS are tried on macOS all the same.
+  native-macos:
+    name: native-macos
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).native-macos
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/native
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up Rust
+      run: rustup toolchain install stable --profile minimal --no-self-update --target aarch64-apple-ios && rustup default stable
+    - name: Test
+      run: cargo test
+    - name: C ABI
+      run: tests/c/run.sh
+    - name: Build for iOS
+      run: cargo build --release --target aarch64-apple-ios
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).native-macos }}
 
   android:
     name: android
@@ -256,7 +279,7 @@ jobs:
       with:
         key: ${{ fromJSON(needs.plan.outputs.run).lint }}
 
-  # Builds what is released, once everything else passed. Only a run on main puts it into the draft.
+  # Builds what is released, once everything else but macOS passed. Only a run on main puts it into the draft.
   release:
     name: Release
     needs: [ plan, native, android, interop, typescript, nxproto, lint ]
@@ -275,7 +298,7 @@ jobs:
 
   ci-ok:
     name: CI OK
-    needs: [ plan, native, android, interop, typescript, nxproto, lint, release ]
+    needs: [ plan, native, native-macos, android, interop, typescript, nxproto, lint, release ]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

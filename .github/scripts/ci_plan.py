@@ -31,7 +31,7 @@ SHARDS = {
     "native-linux": {"os": "ubuntu-latest", "inputs": [*NATIVE, "examples/rust/*"]},
     "native-linux-arm64": {"os": "ubuntu-24.04-arm", "inputs": NATIVE},
     "native-windows": {"os": "windows-latest", "inputs": NATIVE},
-    "native-macos": {"os": "macos-latest", "inputs": NATIVE},
+    "native-macos": {"inputs": NATIVE},
     "android": {"inputs": ["clients/native/src/*", "clients/native/Cargo.*", "clients/native/build.rs"]},
     "interop": {"inputs": ["clients/*", "tests/*", "Directory.Build.props"]},
     "typescript": {"inputs": ["clients/ts/*", "examples/ts/*", "tests/vectors/*"]},
