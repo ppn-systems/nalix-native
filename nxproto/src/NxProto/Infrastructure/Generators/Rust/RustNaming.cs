@@ -18,7 +18,13 @@ internal static class RustNaming
 
     /// <summary>Types that the generated code uses itself.</summary>
     public static IReadOnlyList<string> Types { get; } =
-        ["Default", "Err", "FnOnce", "FnMut", "Fn", "Into", "Ok", "Option", "PacketError", "PacketHeader", "Reader", "Result", "Self", "String", "Vec", "Writer"];
+    [
+        "DateTime", "DateTimeOffset", "Default", "Err", "Fn", "FnMut", "FnOnce", "From", "Guid", "GuidParseError", "Into", "Ok",
+        "Option", "PacketError", "PacketHeader", "Reader", "Result", "Self", "Some", "String", "Vec", "Writer"
+    ];
+
+    /// <summary>Returns the name of a value of an enumeration.</summary>
+    public static string Constant(string name) => CaseStyle.Snake(name).ToUpperInvariant();
 
     /// <summary>Returns the name of a struct field, escaped where Rust reserves it.</summary>
     public static string Field(string name)

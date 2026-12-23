@@ -11,7 +11,7 @@ nalix-native = { git = "https://github.com/ppn-systems/nalix-native" }
 ## Sessions
 
 ```rust
-use nalix::{Packet, RequestOptions, Session, SessionOptions};
+use nalix::{Packet, Session, SessionOptions};
 
 fn hello() -> nalix::Result<()> {
     let mut options = SessionOptions::new("wss://example.com/ws/"); // or tcp://host:port
@@ -20,7 +20,7 @@ fn hello() -> nalix::Result<()> {
     let session = Session::new(options)?;
     session.connect_with_resume()?; // connect, then resume or handshake
 
-    let reply = session.request(&Packet::new(0x0200, b"hello"), &RequestOptions::default())?;
+    let reply: Packet = session.request(&Packet::new(0x0200, b"hello"))?;
     println!("{} bytes", reply.payload.len());
     session.disconnect();
     Ok(())
@@ -32,46 +32,58 @@ runtime.
 
 ## Packets
 
-Name the types NxProto generated once. Sessions then send and return them:
+Put the files NxProto generated next to each other and declare both. `packets_client.rs` tells sessions about the packets:
 
 ```rust
-use nalix::{RequestOptions, Session, StreamOptions};
+mod packets;
+mod packets_client;
+```
 
-nalix::packet_messages!(LoginRequest, LoginReply, ChatMessage, HistoryQuery);
-nalix::stream_messages!(HistoryItem); // has is_end_of_stream
+Sessions then send and return them:
+
+```rust
+use nalix::Session;
+use crate::packets::{ChatMessage, DateTime, HistoryItem, HistoryQuery, LoginReply, LoginRequest, LoginStatus};
 
 fn chat(session: &Session) -> nalix::Result<()> {
-    let login = LoginRequest { user: "ana".into(), ..Default::default() };
-    let reply: LoginReply = session.request_message(&login, &RequestOptions::default())?;
-    println!("accepted: {}", reply.accepted);
+    let login = LoginRequest { user: "ana".into(), password: "secret".into(), ..Default::default() };
+    let reply: LoginReply = session.request(&login)?;
+    if reply.status != LoginStatus::ACCEPTED {
+        println!("{:?}", reply.status); // WrongPassword
+        return Ok(());
+    }
+    println!("signed in as {}", reply.user_id);
 
-    session.on_message(|chat: &ChatMessage| println!("{}", chat.text)).detach();
+    session.on(|chat: &ChatMessage| println!("{} {}: {}", chat.sent_at, chat.sender, chat.text)).detach();
+    session.send(&ChatMessage { text: "hello".into(), sent_at: DateTime::now(), ..Default::default() })?;
 
-    let query = HistoryQuery { limit: 50, ..Default::default() };
-    for item in session.stream_messages::<HistoryItem>(&query, &StreamOptions::default())? {
+    for item in session.stream::<HistoryItem>(&HistoryQuery { limit: 50, ..Default::default() })? {
         println!("{}", item?.text);
     }
     Ok(())
 }
 ```
 
-A channel collects pushes instead of calling back. Its `try_receive` never blocks, so a game loop can read it every frame.
-Streams and channels end when the connection does.
+- Every call that waits has a second form with options: `request_with`, `stream_with`, `collect_with`.
+- `Packet` is the raw form and works in the same places: `session.request::<Packet>(&login)`.
+- A `channel` collects pushes instead of calling back. Its `try_receive` never blocks, so a game loop can read it every
+  frame. Streams and channels end when the connection does.
+
+What the members of a packet become is in the [type mapping](../type-mapping.md).
 
 ## Coming from the C# SDK
 
-| `Nalix.SDK` | Generated packets | Raw packets |
-| :--- | :--- | :--- |
-| `SendAsync` | `send_message` | `send`, `send_with` |
-| `RequestAsync<T>` | `request_message` | `request`, `request_matching` |
-| `StreamAsync` | `stream_messages` | `stream` |
-| `CollectStreamAsync` | `collect_messages` | `collect_stream` |
-| `RequestWithStreamAsync` | `request_with_stream` | `request_with_streams` |
-| `SubscribeChannel` | `message_channel` | `channel` |
-| `AwaitPacketAsync` | `wait_for_message` | `wait_for` |
-| `On<T>`, `OnOnce` | `on_message` | `on`, `once` |
-| `SendControlAsync` | | `send_control` |
-| `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | | `on_state_change`, `on_disconnected`, `on_ready`, `on_error` |
+| `Nalix.SDK` | here |
+| :--- | :--- |
+| `SendAsync`, `SendControlAsync` | `send`, `send_with`, `send_control` |
+| `RequestAsync<T>` | `request`, `request_with`, `request_matching` |
+| `StreamAsync` | `stream`, `stream_with`, `stream_until` |
+| `CollectStreamAsync` | `collect`, `collect_with`, `collect_until` |
+| `RequestWithStreamAsync` | `request_with_stream`, `request_with_streams` |
+| `SubscribeChannel` | `channel`, `channel_opcode` |
+| `AwaitPacketAsync` | `wait_for` |
+| `On<T>`, `OnOnce` | `on`, `once`, `on_opcode`, `once_opcode`, `on_packet` |
+| `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | `on_state_change`, `on_disconnected`, `on_ready`, `on_error` |
 
 ## Server key
 

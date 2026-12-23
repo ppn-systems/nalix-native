@@ -23,7 +23,10 @@ internal static class MemberSelection
             {
                 int? header = FindOrder(member, levels, i, m => m.HeaderOrder);
                 int order = header ?? FindOrder(member, levels, i, m => m.Order) ?? ContractMember.Unordered;
-                own.Add(new ContractMember(member.Name, member.Describe(), order, header is not null) { IsUnmanaged = member.IsUnmanaged });
+                own.Add(new ContractMember(member.Name, member.Describe(), order, header is not null) {
+                    IsUnmanaged = member.IsUnmanaged,
+                    Summary = member.Summary
+                });
                 if (member.IsOverride)
                 {
                     _ = overridden.Add(member.Name);

@@ -18,7 +18,7 @@ public sealed class ProjectContractReaderTests
         IReadOnlyList<PacketContract> project = await new ProjectContractReader().ReadAsync(ContractsProject());
         IReadOnlyList<PacketContract> assembly = await new AssemblyContractReader().ReadAsync(typeof(AllTypes).Assembly.Location);
 
-        Assert.Equal(["AllTypes", "Collections", "Members", "Structures", "Tuples"], project.Select(p => p.Name).Order());
+        Assert.Equal(["AllTypes", "Collections", "Enumerations", "Members", "Structures", "Tuples"], project.Select(p => p.Name).Order());
         Assert.Equal(
             PacketSchemaFactory.Create(project).OrderBy(p => p.Name).Select(p => (p.Name, p.Opcode, string.Join('\n', p.Fields))),
             PacketSchemaFactory.Create(assembly).OrderBy(p => p.Name).Select(p => (p.Name, p.Opcode, string.Join('\n', p.Fields))));

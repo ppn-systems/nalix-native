@@ -2,8 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Collections.Immutable;
+using System.Globalization;
 using Microsoft.CodeAnalysis;
 using NxProto.Domain.Contracts;
+using NxProto.Domain.Wire;
 
 namespace NxProto.Infrastructure.Contracts;
 
@@ -27,7 +29,10 @@ internal static class SymbolContractReader
                 throw new InvalidOperationException($"'{type.ToDisplayString()}' uses types that cannot be found. {advice}");
             }
             contracts.Add(new PacketContract(
-                type.Name, type.ToDisplayString(), OpcodeReader.Read(type, compilation), ReadMembers(type, [type])));
+                type.Name, type.ToDisplayString(), OpcodeReader.Read(type, compilation), ReadMembers(type, [type]))
+            {
+                Summary = Documentation.Summarize(type)
+            });
         }
         return contracts;
     }
@@ -45,29 +50,50 @@ internal static class SymbolContractReader
         switch (type)
         {
             case INamedTypeSymbol { EnumUnderlyingType: { } underlying }:
-                return Describe(underlying, outer);
+                return DescribeEnum(type, Describe(underlying, outer));
             case IArrayTypeSymbol { IsSZArray: true } array:
                 return new ContractType(ContractType.Array, Describe(array.ElementType, outer));
             default:
-                string name = type.Name.Length > 0 ? type.Name : type.ToDisplayString();
-                string fullName = type.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"{ns.ToDisplayString()}.{name}" : name;
                 ContractType description = new(
-                    fullName, type is INamedTypeSymbol named ? [.. named.TypeArguments.Select(a => Describe(a, outer))] : []);
+                    FullNameOf(type), type is INamedTypeSymbol named ? [.. named.TypeArguments.Select(a => Describe(a, outer))] : []);
                 return outer.Contains(type, SymbolEqualityComparer.Default) ? description : AddParts(description, type, outer.Push(type));
         }
     }
+
+    private static string FullNameOf(ITypeSymbol type)
+    {
+        string name = type.Name.Length > 0 ? type.Name : type.ToDisplayString();
+        return type.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"{ns.ToDisplayString()}.{name}" : name;
+    }
+
+    private static ContractType DescribeEnum(ITypeSymbol type, ContractType underlying) => new(FullNameOf(type), [])
+    {
+        Enumeration = new ContractEnumeration(
+            underlying,
+            [.. InOrder(type).OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                .Select(f => new WireEnumValue(f.Name, ToInt128(f.ConstantValue!), Documentation.Summarize(f)))],
+            NalixAttributes.Find(type, nameof(FlagsAttribute)[..^nameof(Attribute).Length]) is not null),
+        Summary = Documentation.Summarize(type)
+    };
+
+    private static Int128 ToInt128(object number)
+        => number is ulong large ? large : Convert.ToInt64(number, CultureInfo.InvariantCulture);
 
     private static ContractType AddParts(ContractType description, ITypeSymbol type, ImmutableStack<ITypeSymbol> outer)
     {
         if (!type.IsAbstract && NalixAttributes.Find(type, NalixAttributes.GenerateFormatter) is not null)
         {
-            return description with { Members = ReadMembers(type, outer) };
+            return description with { Members = ReadMembers(type, outer), Summary = Documentation.Summarize(type) };
         }
         return StructLayoutReader.ReadPack(type, description.FullName) is { } pack
             ? description with
             {
                 Memory = [.. InOrder(type).OfType<IFieldSymbol>().Where(f => !f.IsStatic).Select(f => new ContractMember(
-                    StructLayoutReader.NameOf(f), Describe(f.Type, outer), ContractMember.Unordered, IsHeader: false))],
+                    StructLayoutReader.NameOf(f), Describe(f.Type, outer), ContractMember.Unordered, IsHeader: false)
+                {
+                    Summary = Documentation.Summarize(f.AssociatedSymbol ?? f)
+                })],
+                Summary = Documentation.Summarize(type),
                 Pack = pack
             }
             : description;
@@ -109,6 +135,7 @@ internal static class SymbolContractReader
         return new DeclaredMember(member.Name, () => Describe(TypeOf(member), outer))
         {
             IsUnmanaged = TypeOf(member.OriginalDefinition).IsUnmanagedType, // in a generic class, a T is not
+            Summary = Documentation.Summarize(member),
             IsProperty = member is IPropertySymbol,
             IsOverride = member.IsOverride,
             IsVisible = member is { IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public or Accessibility.Internal },

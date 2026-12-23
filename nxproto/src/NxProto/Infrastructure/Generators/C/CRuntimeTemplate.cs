@@ -45,7 +45,7 @@ internal static class CRuntimeTemplate
         static void nx_put_zeros(NxWriter* w, size_t size)
         {
             if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
-            memset(w->buf + w->used, 0, size);
+            if (w->buf) memset(w->buf + w->used, 0, size);
             w->used += size;
         }
 
@@ -64,14 +64,15 @@ internal static class CRuntimeTemplate
         #include "packets.h"
         #include <stdlib.h>
 
-        // A buffer and how much of it is used. After the first failure ok is false and nothing more happens.
+        // A buffer and how much of it is used. After the first failure ok is false and nothing more happens. A writer without
+        // a buffer only counts.
         typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
         typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
         static void nx_put(NxWriter* w, const void* data, size_t size)
         {
             if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
-            memcpy(w->buf + w->used, data, size);
+            if (w->buf) memcpy(w->buf + w->used, data, size);
             w->used += size;
         }
 
@@ -194,6 +195,8 @@ internal static class CRuntimeTemplate
         {
             WireType.Header => HeaderBodies(),
             WireType.Scalar scalar => ScalarBodies(scalar, c.Name),
+            WireType.Enumeration enumeration => ScalarBodies(enumeration.Number, c.Name),
+            WireType.Opaque { Kind: OpaqueKind.DateTime } => ScalarBodies(new WireType.Scalar(ScalarKind.Int64), c.Name),
             WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } => DateTimeOffsetBodies(),
             WireType.Opaque opaque => (
                 $"nx_put(w, value.data, {opaque.MinimumSize});",
@@ -295,7 +298,7 @@ internal static class CRuntimeTemplate
 
     private static (string, string, string) DateTimeOffsetBodies() => (
         """
-        nx_put_le(w, (uint64_t)value.date_time, 8);
+        nx_put_le(w, (uint64_t)value.date_time & (UINT64_MAX >> 2), 8);
         nx_put_le(w, (uint64_t)value.offset_minutes, 2);
         nx_put_le(w, 0, 6);
         """,
@@ -304,7 +307,7 @@ internal static class CRuntimeTemplate
         value.offset_minutes = (int16_t)nx_get_le(r, 2);
         (void)nx_get_le(r, 6);
         """,
-        "return a.date_time == b.date_time && a.offset_minutes == b.offset_minutes;");
+        "return (((uint64_t)a.date_time ^ (uint64_t)b.date_time) & (UINT64_MAX >> 2)) == 0 && a.offset_minutes == b.offset_minutes;");
 
     private static (string, string, string) PrefixedBodies(string size) => (
         $"""

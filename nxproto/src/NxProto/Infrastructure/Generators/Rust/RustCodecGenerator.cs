@@ -7,7 +7,7 @@ using NxProto.Domain.Schemas;
 namespace NxProto.Infrastructure.Generators.Rust;
 
 /// <summary>
-/// Generates a Rust module and its tests. The module works without std.
+/// Generates a Rust module that works without std, its tests, and a second module that connects it with the client.
 /// </summary>
 public sealed class RustCodecGenerator : ICodecGenerator
 {
@@ -21,10 +21,11 @@ public sealed class RustCodecGenerator : ICodecGenerator
     public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
     {
         ArgumentNullException.ThrowIfNull(packets);
-        GeneratedNames.Check(packets, RustNaming.Types, name => name, RustNaming.Field);
+        GeneratedNames.Check(packets, RustNaming.Types, name => name, RustNaming.Field, RustNaming.Constant);
         return
         [
             new GeneratedFile("src/packets.rs", RustModuleTemplate.Render(packets)),
+            new GeneratedFile("src/packets_client.rs", RustClientTemplate.Render(packets)),
             new GeneratedFile("src/packets_tests.rs", RustTestTemplate.Render(packets))
         ];
     }

@@ -179,7 +179,7 @@ pub unsafe extern "C" fn nalix_session_request(
             }
             let timeout = (timeout_ms > 0).then(|| Duration::from_millis(timeout_ms.into()));
             let options = RequestOptions { timeout, ..Default::default() };
-            let answer = s.request(&Packet::new(opcode, bytes(payload, payload_len)?), &options)?;
+            let answer = s.request_with(&Packet::new(opcode, bytes(payload, payload_len)?), &options)?;
             if !reply.is_null() {
                 reply.write(NalixPacket::owned(answer));
             }

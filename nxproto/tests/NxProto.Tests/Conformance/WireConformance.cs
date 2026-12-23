@@ -27,6 +27,10 @@ public abstract class WireConformance : IDisposable
 
     private readonly string _directory = Directory.CreateTempSubdirectory("nxproto_").FullName;
 
+    /// <summary>Folder with nalix.h.</summary>
+    protected static string ClientHeaders { get; } =
+        Path.GetFullPath(Path.Combine(ProjectContractReaderTests.ContractsProject(), "../../../../clients/native/include"));
+
     /// <summary>Folder for the generated code.</summary>
     protected string Folder => _directory;
 

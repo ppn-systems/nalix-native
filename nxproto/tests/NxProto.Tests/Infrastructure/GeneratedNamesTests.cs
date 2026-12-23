@@ -49,6 +49,31 @@ public sealed class GeneratedNamesTests
     public void TypesTheCodeDoesNotNeed_KeepTheirNames()
         => Assert.NotEmpty(new CCodecGenerator().Generate([Packets.Create("Text", 1, ("Id", Packets.Int32)), Packets.Create("Guid", 2)]));
 
+    [Fact]
+    public void Documentation_IsRepeatedInEveryLanguage()
+    {
+        PacketSchema packet = new("Probe", 1,
+        [
+            WireField.Header,
+            new WireField("Color", new WireType.Enumeration(
+                "Color", new WireType.Scalar(ScalarKind.UInt8), [new WireEnumValue("Red", 1, "About Red.")]) { Summary = "About Color." })
+            {
+                Summary = "About the field."
+            },
+            new WireField("Part", new WireType.Composite("Part", [new WireField("Id", Packets.Int32) { Summary = "About Id." }])
+            {
+                Summary = "About Part."
+            })
+        ])
+        {
+            Summary = "About Probe."
+        };
+
+        Assert.All(_generators, g => Assert.All(
+            ["About Probe.", "About Color.", "About Red.", "About the field.", "About Part.", "About Id."],
+            text => Assert.Contains(text, g.Generate([packet])[0].Content, StringComparison.Ordinal)));
+    }
+
     [Theory]
     [InlineData("c")]
     [InlineData("rust")]

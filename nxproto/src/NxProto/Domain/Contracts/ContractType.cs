@@ -4,7 +4,7 @@
 namespace NxProto.Domain.Contracts;
 
 /// <summary>
-/// A C# type as a contract mentions it, read from source or from metadata. Enums appear as their underlying type.
+/// A C# type as a contract mentions it, read from source or from metadata.
 /// </summary>
 /// <param name="FullName">Name with namespace and without generic arity, such as <c>System.Collections.Generic.List</c>.</param>
 /// <param name="Arguments">Generic arguments, or the element type of an array.</param>
@@ -29,6 +29,12 @@ public sealed record ContractType(string FullName, params IReadOnlyList<Contract
     /// </summary>
     public List<ContractMember> Memory { get; init; } = [];
 
+    /// <summary>What an enum consists of; null for every other type.</summary>
+    public ContractEnumeration? Enumeration { get; init; }
+
+    /// <summary>The documentation of the type in one line, or an empty text.</summary>
+    public string Summary { get; init; } = "";
+
     /// <summary>Limit for the alignment of <see cref="Memory"/>, as in <c>StructLayout.Pack</c>.</summary>
     public int Pack { get; init; } = DefaultPack;
 
@@ -37,7 +43,7 @@ public sealed record ContractType(string FullName, params IReadOnlyList<Contract
 
     /// <summary>Whether both are the same type with the same arguments and members.</summary>
     public bool Equals(ContractType? other)
-        => other is not null && this.FullName == other.FullName && this.Pack == other.Pack
+        => other is not null && this.FullName == other.FullName && this.Pack == other.Pack && Equals(this.Enumeration, other.Enumeration)
         && this.Arguments.SequenceEqual(other.Arguments)
         && this.Members.SequenceEqual(other.Members) && this.Memory.SequenceEqual(other.Memory);
 

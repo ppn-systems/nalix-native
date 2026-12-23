@@ -15,6 +15,8 @@ internal static class RustTypeMapper
     {
         WireType.Header => "PacketHeader",
         WireType.Scalar scalar => ScalarName(scalar.Kind),
+        WireType.Enumeration enumeration => enumeration.Name,
+        WireType.Opaque { Kind: OpaqueKind.Guid or OpaqueKind.DateTime or OpaqueKind.DateTimeOffset } opaque => opaque.Kind.ToString(),
         WireType.Opaque opaque => $"[u8; {opaque.MinimumSize}]",
         WireType.Text => "String",
         WireType.Binary => "Vec<u8>",
@@ -37,13 +39,16 @@ internal static class RustTypeMapper
         WireType.Header => "PacketHeader::from_bytes(r.take()?)",
         WireType.Scalar { Kind: ScalarKind.Bool } => "r.take::<1>()? != [0]",
         WireType.Scalar scalar => $"{ScalarName(scalar.Kind)}::from_le_bytes(r.take()?)",
+        WireType.Enumeration enumeration => $"{enumeration.Name}({Read(enumeration.Number)})",
+        WireType.Opaque { Kind: OpaqueKind.Guid or OpaqueKind.DateTime or OpaqueKind.DateTimeOffset } opaque =>
+            $"{opaque.Kind}::from_wire(r.take()?)",
         _ => ReadResult(type) + "?"
     };
 
     // The same as a Result, for closures.
     private static string ReadResult(WireType type) => type switch
     {
-        WireType.Opaque => "r.take()",
+        WireType.Opaque { Kind: OpaqueKind.Bytes32 or OpaqueKind.Decimal } => "r.take()",
         WireType.Text => "r.text()",
         WireType.Binary => "r.bytes()",
         WireType.Sequence sequence => $"r.sequence({sequence.Element.MinimumSize}, |r| {ReadResult(sequence.Element)})",
@@ -58,6 +63,9 @@ internal static class RustTypeMapper
         WireType.Header => $"w.put(&{Receiver(reference)}.to_bytes())",
         WireType.Scalar { Kind: ScalarKind.Bool } => $"w.put(&[{value} as u8])",
         WireType.Scalar => $"w.put(&{Receiver(reference)}.to_le_bytes())",
+        WireType.Enumeration => $"w.put(&{Receiver(reference)}.0.to_le_bytes())",
+        WireType.Opaque { Kind: OpaqueKind.Guid or OpaqueKind.DateTime or OpaqueKind.DateTimeOffset } =>
+            $"w.put(&{Receiver(reference)}.to_wire())",
         WireType.Opaque => $"w.put({reference})",
         WireType.Text => $"w.bytes({Receiver(reference)}.as_bytes())",
         WireType.Binary => $"w.bytes({reference})",

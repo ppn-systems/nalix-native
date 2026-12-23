@@ -71,6 +71,11 @@ internal static class RustTestTemplate
         WireType.Scalar { Kind: ScalarKind.Bool } => "true",
         WireType.Scalar { Kind: ScalarKind.Single or ScalarKind.Double } => $"-{seed}.25",
         WireType.Scalar scalar => $"{RustTypeMapper.Name(scalar)}::MAX - {seed}",
+        WireType.Enumeration enumeration => $"{enumeration.Name}::{RustNaming.Constant(enumeration.Values[^1].Name)}",
+        WireType.Opaque { Kind: OpaqueKind.Guid } => $"Guid::from_bytes([0x{seed:X2}; 16])",
+        WireType.Opaque { Kind: OpaqueKind.DateTime } => $"DateTime::from_ticks({638000000000000000L + seed})",
+        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } =>
+            $"DateTimeOffset {{ date_time: DateTime::from_ticks({638000000000000000L + seed}), offset_minutes: -{seed} }}",
         WireType.Opaque opaque => $"[0x{seed:X2}; {opaque.MinimumSize}]",
         WireType.Text => "['h', '\\u{e9}'].iter().collect()",
         WireType.Binary => "[b'h', 0xC3, 0xA9].to_vec()",

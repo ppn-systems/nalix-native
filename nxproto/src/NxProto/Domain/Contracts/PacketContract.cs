@@ -10,4 +10,8 @@ namespace NxProto.Domain.Contracts;
 /// <param name="FullName">Name with namespace, for messages.</param>
 /// <param name="Opcode">Static opcode, or 0 when the class declares none.</param>
 /// <param name="Members">Serialized members in any order.</param>
-public sealed record PacketContract(string Name, string FullName, ushort Opcode, IReadOnlyList<ContractMember> Members);
+public sealed record PacketContract(string Name, string FullName, ushort Opcode, IReadOnlyList<ContractMember> Members)
+{
+    /// <summary>The documentation of the class in one line, or an empty text.</summary>
+    public string Summary { get; init; } = "";
+}

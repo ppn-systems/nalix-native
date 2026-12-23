@@ -14,7 +14,9 @@ internal static class CSourceTemplate
     public static string Render(IReadOnlyList<PacketSchema> packets)
     {
         CodeBuilder code = new();
-        CRuntimeTemplate.Write(code, PacketSchema.TypesIn(packets));
+        List<WireType> types = PacketSchema.TypesIn(packets);
+        CRuntimeTemplate.Write(code, types);
+        CValueTemplate.Write(code, types);
 
         foreach (PacketSchema packet in packets)
         {
@@ -64,18 +66,29 @@ internal static class CSourceTemplate
 
     private static void WriteEncode(CodeBuilder code, PacketSchema packet)
     {
+        string function = CNaming.Function(packet.Name);
         _ = code.AppendLine($$"""
-            size_t {{CNaming.Function(packet.Name)}}_encode(const {{packet.Name}}* pkt, uint8_t* buf, size_t buf_size)
+            static size_t nx_encode_{{function}}(const {{packet.Name}}* pkt, NxWriter w)
             {
-                if (!pkt || !buf) return 0;
-                NxWriter w = { buf, buf_size, 0, true };
             """);
         foreach (WireField field in packet.Fields)
         {
             _ = code.AppendLine($"    nx_write_{CTypeMapper.Of(field.Type).Id}(&w, pkt->{CNaming.Field(field.Name)});");
         }
-        _ = code.AppendLine("""
+        _ = code.AppendLine($$"""
                 return w.ok ? w.used : 0;
+            }
+
+            size_t {{function}}_size(const {{packet.Name}}* pkt)
+            {
+                NxWriter w = { NULL, SIZE_MAX, 0, true };
+                return pkt ? nx_encode_{{function}}(pkt, w) : 0;
+            }
+
+            size_t {{function}}_encode(const {{packet.Name}}* pkt, uint8_t* buf, size_t buf_size)
+            {
+                NxWriter w = { buf, buf_size, 0, true };
+                return pkt && buf ? nx_encode_{{function}}(pkt, w) : 0;
             }
 
             """);

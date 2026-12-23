@@ -32,6 +32,9 @@ public sealed record PacketSchema
     /// <summary>Number that identifies the packet on the wire.</summary>
     public ushort Opcode { get; }
 
+    /// <summary>What the contract says about the packet, in one line; empty when it says nothing.</summary>
+    public string Summary { get; init; } = "";
+
     /// <summary>Fields in wire order, header included.</summary>
     public IReadOnlyList<WireField> Fields { get; }
 
@@ -40,6 +43,9 @@ public sealed record PacketSchema
 
     /// <summary>Whether packets differ in size.</summary>
     public bool IsVariable => this.Fields.Any(f => f.Type.IsVariable);
+
+    /// <summary>Whether the packet marks the last one of a stream, as <c>IPacketStreamable</c> does.</summary>
+    public bool EndsStream => this.Fields.Any(f => f is { Name: "IsEndOfStream", Type: WireType.Scalar { Kind: ScalarKind.Bool } });
 
     /// <summary>
     /// Returns every type that occurs in <paramref name="packets"/> once, and those a type is made of before that type.

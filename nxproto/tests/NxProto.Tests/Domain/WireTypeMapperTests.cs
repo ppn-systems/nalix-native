@@ -14,7 +14,7 @@ public sealed class WireTypeMapperTests
     [InlineData("bool", ScalarKind.Bool, 1)]
     [InlineData("byte", ScalarKind.UInt8, 1)]
     [InlineData("sbyte", ScalarKind.Int8, 1)]
-    [InlineData("Small", ScalarKind.UInt8, 1)]
+    [InlineData("Unnamed", ScalarKind.UInt8, 1)]
     [InlineData("char", ScalarKind.UInt16, 2)]
     [InlineData("short", ScalarKind.Int16, 2)]
     [InlineData("ushort", ScalarKind.UInt16, 2)]
@@ -26,7 +26,6 @@ public sealed class WireTypeMapperTests
     [InlineData("long", ScalarKind.Int64, 8)]
     [InlineData("ulong", ScalarKind.UInt64, 8)]
     [InlineData("double", ScalarKind.Double, 8)]
-    [InlineData("DateTime", ScalarKind.Int64, 8)]
     [InlineData("TimeSpan", ScalarKind.Int64, 8)]
     [InlineData("TimeOnly", ScalarKind.Int64, 8)]
     [InlineData("Int128", ScalarKind.Int128, 16)]
@@ -49,12 +48,31 @@ public sealed class WireTypeMapperTests
         Assert.Equal(16, Map(type)!.MinimumSize);
     }
 
+    [Fact]
+    public void ADateTime_IsNoPlainNumber()
+    {
+        Assert.Equal(new WireType.Opaque(OpaqueKind.DateTime), Map("DateTime"));
+        Assert.Equal(8, Map("DateTime")!.MinimumSize);
+    }
+
+    [Fact]
+    public void Enums_KeepTheirNamesAndNumbers()
+    {
+        ContractMember member = Source.Member("Color[]", "[Flags] public enum Color : ushort { None, Red = 1 << 3, All = 0xFFFF }");
+
+        WireType.Enumeration color = Assert.IsType<WireType.Enumeration>(Assert.IsType<WireType.Sequence>(WireTypeMapper.Map(member)).Element);
+        Assert.Equal("Color", color.Name);
+        Assert.Equal(ScalarKind.UInt16, color.Number.Kind);
+        Assert.True(color.IsFlags);
+        Assert.Equal([new("None", 0), new("Red", 8), new("All", 0xFFFF)], color.Values);
+    }
+
     [Theory]
     [InlineData("byte[]")]
     [InlineData("List<byte>")]
     [InlineData("Memory<byte>")]
     [InlineData("ReadOnlyMemory<byte>")]
-    [InlineData("Small[]")]
+    [InlineData("Unnamed[]")]
     public void CollectionsOfBytes_AreBinary(string type) => Assert.Equal(new WireType.Binary(), Map(type));
 
     [Theory]
@@ -155,11 +173,12 @@ public sealed class WireTypeMapperTests
         [StructLayout(LayoutKind.Sequential, Size = 64)] public struct Sized { public int A; }
         """)));
 
-    private static WireType? Map(string type) => WireTypeMapper.Map(Source.Member(type, "public enum Small : byte { None }"));
+    private static WireType? Map(string type) => WireTypeMapper.Map(Source.Member(type, "public enum Small : byte { None } public enum Unnamed : byte;"));
 
     private static string Describe(WireType type) => type switch
     {
         WireType.Scalar scalar => scalar.Kind.ToString().ToLowerInvariant(),
+        WireType.Enumeration enumeration => enumeration.Name,
         WireType.Opaque opaque => opaque.Kind.ToString(),
         WireType.Text => "text",
         WireType.Binary => "bytes",

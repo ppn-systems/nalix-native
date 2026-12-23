@@ -7,12 +7,12 @@
 //! [`abstractions`] <- [`environment`] <- [`codec`] <- [`sdk`] <- [`ffi`].
 //!
 //! ```no_run
-//! use nalix::{Packet, RequestOptions, Session, SessionOptions};
+//! use nalix::{Packet, Session, SessionOptions};
 //!
 //! # fn main() -> nalix::Result<()> {
 //! let session = Session::new(SessionOptions::new("wss://example.com/ws/"))?;
 //! session.connect_with_resume()?; // connect, then resume or handshake
-//! let reply = session.request(&Packet::new(0x0200, b"hello"), &RequestOptions::default())?;
+//! let reply: Packet = session.request(&Packet::new(0x0200, b"hello"))?;
 //! println!("{} bytes", reply.payload.len());
 //! session.disconnect();
 //! # Ok(())
@@ -25,7 +25,7 @@ pub mod environment;
 pub mod ffi;
 pub mod sdk;
 
-pub use abstractions::networking::message::{PacketMessage, StreamMessage};
+pub use abstractions::networking::message::{FromPacket, StreamMessage, ToPacket};
 pub use abstractions::networking::packets::{flags, priority, Packet, PacketHeader};
 pub use abstractions::networking::protocols::{
     ControlFlags, ControlType, ProtocolAdvice, ProtocolOpCode, ProtocolReason,

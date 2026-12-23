@@ -15,6 +15,9 @@ public sealed record ContractMember(string Name, ContractType Type, int Order, b
     /// <summary>Order of members without an attribute: after all others, as declared.</summary>
     public const int Unordered = int.MaxValue;
 
+    /// <summary>The documentation of the member in one line, or an empty text.</summary>
+    public string Summary { get; init; } = "";
+
     /// <summary>Whether the type holds no references anywhere: Nalix then copies a tuple from memory.</summary>
     public bool IsUnmanaged { get; init; }
 }

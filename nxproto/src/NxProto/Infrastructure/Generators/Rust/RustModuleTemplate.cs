@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Globalization;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 
@@ -16,17 +17,28 @@ internal static class RustModuleTemplate
         CodeBuilder code = new();
         RustRuntimeTemplate.Write(code, packets);
 
-        foreach (WireType.Composite composite in PacketSchema.TypesIn(packets).OfType<WireType.Composite>())
+        List<WireType> types = PacketSchema.TypesIn(packets);
+        foreach (WireType.Enumeration enumeration in types.OfType<WireType.Enumeration>())
         {
-            WriteStruct(code, composite.Name, composite.Fields);
+            WriteEnumeration(code, enumeration);
+        }
+        foreach (WireType.Composite composite in types.OfType<WireType.Composite>())
+        {
+            WriteSummary(code, composite.Summary, "");
+            WriteStruct(code, composite.Name, composite.Fields, "Default, ");
             _ = code.AppendLine($"impl {composite.Name} {{");
             WriteFunctions(code, composite.Fields);
         }
         foreach (PacketSchema packet in packets)
         {
+            if (packet.Summary.Length > 0)
+            {
+                _ = code.AppendLine($"/// {packet.Summary}\n///");
+            }
             string size = (packet.IsVariable ? "at least " : "") + packet.MinimumSize;
             _ = code.AppendLine($"/// {packet.Name}: {size} bytes, opcode 0x{packet.Opcode:X4}.");
-            WriteStruct(code, packet.Name, packet.Fields);
+            WriteStruct(code, packet.Name, packet.Fields, "");
+            WriteDefault(code, packet);
             WriteCodec(code, packet);
         }
 
@@ -37,15 +49,104 @@ internal static class RustModuleTemplate
             """).ToString();
     }
 
-    private static void WriteStruct(CodeBuilder code, string name, IReadOnlyList<WireField> fields)
+    // A struct around the number, because any number can arrive and values can be combined.
+    private static void WriteEnumeration(CodeBuilder code, WireType.Enumeration enumeration)
+    {
+        string name = enumeration.Name;
+        WriteSummary(code, enumeration.Summary, "");
+        _ = code.AppendLine($$"""
+            #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub struct {{name}}(pub {{RustTypeMapper.Name(enumeration.Number)}});
+
+            impl {{name}} {
+            """);
+        foreach (WireEnumValue value in enumeration.Values)
+        {
+            WriteSummary(code, value.Summary, "    ");
+            _ = code.AppendLine(CultureInfo.InvariantCulture, $"    pub const {RustNaming.Constant(value.Name)}: Self = Self({value.Value});");
+        }
+        if (enumeration.IsFlags)
+        {
+            _ = code.AppendLine("""
+
+                    /// Whether all bits of `other` are set.
+                    pub const fn contains(self, other: Self) -> bool {
+                        self.0 & other.0 == other.0
+                    }
+                """);
+        }
+        _ = code.AppendLine("}").AppendLine();
+        if (enumeration.IsFlags)
+        {
+            _ = code.AppendLine($$"""
+                impl core::ops::BitOr for {{name}} {
+                    type Output = Self;
+
+                    fn bitor(self, other: Self) -> Self {
+                        Self(self.0 | other.0)
+                    }
+                }
+
+                """);
+        }
+
+        _ = code.AppendLine($$"""
+            impl core::fmt::Debug for {{name}} {
+                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                    match *self {
+            """);
+        foreach (WireEnumValue value in enumeration.Values.DistinctBy(v => v.Value))
+        {
+            _ = code.AppendLine($"            Self::{RustNaming.Constant(value.Name)} => f.write_str(\"{value.Name}\"),");
+        }
+        _ = code.AppendLine($$"""
+                        #[allow(unreachable_patterns)]
+                        Self(other) => write!(f, "{{name}}({other})"),
+                    }
+                }
+            }
+
+            """);
+    }
+
+    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    {
+        if (summary.Length > 0)
+        {
+            _ = code.AppendLine($"{indent}/// {summary}");
+        }
+    }
+
+    private static void WriteDefault(CodeBuilder code, PacketSchema packet)
+    {
+        _ = code.AppendLine($$"""
+            impl Default for {{packet.Name}} {
+                fn default() -> Self {
+                    Self {
+            """);
+        foreach (WireField field in packet.Fields)
+        {
+            string value = field.IsHeader ? "PacketHeader { opcode: Self::OPCODE, ..Default::default() }" : "Default::default()";
+            _ = code.AppendLine($"            {RustNaming.Field(field.Name)}: {value},");
+        }
+        _ = code.AppendLine("""
+                    }
+                }
+            }
+
+            """);
+    }
+
+    private static void WriteStruct(CodeBuilder code, string name, IReadOnlyList<WireField> fields, string derived)
     {
         string copy = fields.Any(f => OwnsMemory(f.Type)) ? "" : ", Copy";
         _ = code.AppendLine($$"""
-            #[derive(Debug, Clone{{copy}}, Default, PartialEq)]
+            #[derive(Debug, Clone{{copy}}, {{derived}}PartialEq)]
             pub struct {{name}} {
             """);
         foreach (WireField field in fields.Where(f => !f.IsPadding))
         {
+            WriteSummary(code, field.Summary, "    ");
             _ = code.AppendLine($"    pub {RustNaming.Field(field.Name)}: {RustTypeMapper.Name(field.Type)},");
         }
         _ = code.AppendLine("}").AppendLine();

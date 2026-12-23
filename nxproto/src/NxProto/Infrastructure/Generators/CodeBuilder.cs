@@ -19,6 +19,9 @@ internal sealed class CodeBuilder
         return this;
     }
 
+    /// <summary>Adds text with numbers in it and a line break.</summary>
+    public CodeBuilder AppendLine(IFormatProvider provider, FormattableString text) => this.AppendLine(text.ToString(provider));
+
     /// <summary>Returns everything added so far, without empty lines at the end.</summary>
     public override string ToString() => _text.ToString().TrimEnd('\n') + "\n";
 }

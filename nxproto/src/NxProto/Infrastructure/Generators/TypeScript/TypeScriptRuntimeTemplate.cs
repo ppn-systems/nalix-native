@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using NxProto.Domain.Wire;
+
 namespace NxProto.Infrastructure.Generators.TypeScript;
 
 /// <summary>
@@ -8,7 +10,124 @@ namespace NxProto.Infrastructure.Generators.TypeScript;
 /// </summary>
 internal static class TypeScriptRuntimeTemplate
 {
-    public const string Code = """
+    /// <param name="code">Where to write.</param>
+    /// <param name="types">Types the packets use. Classes and functions for others are left out.</param>
+    public static void Write(CodeBuilder code, IReadOnlyList<WireType> types)
+    {
+        bool Uses(OpaqueKind kind) => types.Any(t => t is WireType.Opaque opaque && opaque.Kind == kind);
+
+        _ = code.AppendLine(Common);
+        if (Uses(OpaqueKind.Guid))
+        {
+            _ = code.AppendLine(Guid);
+        }
+        if (Uses(OpaqueKind.DateTime) || Uses(OpaqueKind.DateTimeOffset))
+        {
+            _ = code.AppendLine(DateTime);
+        }
+        if (Uses(OpaqueKind.DateTime))
+        {
+            _ = code.AppendLine(DateTimeAccess);
+        }
+        if (Uses(OpaqueKind.DateTimeOffset))
+        {
+            _ = code.AppendLine(DateTimeOffset);
+        }
+    }
+
+    private const string Guid = """
+        /** A GUID travels as .NET holds it: the first three groups are little-endian. */
+        function swapGuid(b: Uint8Array): Uint8Array {
+          return new Uint8Array([b[3]!, b[2]!, b[1]!, b[0]!, b[5]!, b[4]!, b[7]!, b[6]!, ...b.subarray(8)]);
+        }
+
+        function writeGuid(w: WireWriter, value: string): void {
+          if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+            throw new RangeError(`Not a GUID: ${value}`);
+          }
+          const digits = value.replace(/-/g, "");
+          w.fixed(swapGuid(Uint8Array.from({ length: 16 }, (_, i) => parseInt(digits.slice(2 * i, 2 * i + 2), 16))), 16);
+        }
+
+        function readGuid(r: WireReader): string {
+          const digits = Array.from(swapGuid(r.fixed(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+          return digits.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+        }
+
+        """;
+
+    private const string DateTime = """
+        /**
+         * A Date that keeps what .NET sends and a Date has no room for. Packets that were read hold these, so that sending
+         * them on changes nothing. To write a moment, any Date will do.
+         */
+        export class DateTime extends Date {
+          /** Steps of 100 ns since 0001-01-01. */
+          public readonly ticks: bigint;
+          /** The DateTimeKind: 0 when the sender did not say, 1 for UTC, 2 for the local time of the sender. */
+          public readonly kind: number;
+
+          /** The Date is right for UTC. Ticks of any other kind are taken as UTC, as nothing tells the difference. */
+          constructor(ticks: bigint, kind: number = 1) {
+            super(Number(ticks / 10000n) - 62135596800000);
+            this.ticks = ticks;
+            this.kind = kind;
+          }
+
+          /** Returns the same moment with ticks. */
+          public static from(date: Date): DateTime {
+            // Methods such as setHours change the Date and leave the ticks behind.
+            if (date instanceof DateTime && date.getTime() === new DateTime(date.ticks).getTime()) {
+              return date;
+            }
+            const ticks = (BigInt(date.getTime()) + 62135596800000n) * 10000n;
+            if (ticks < 0n || ticks > 3155378975999999999n) {
+              throw new RangeError("A date has to be in the years 1 to 9999");
+            }
+            return new DateTime(ticks);
+          }
+        }
+
+        """;
+
+    private const string DateTimeAccess = """
+        function writeDateTime(w: WireWriter, value: Date): void {
+          const { ticks, kind } = DateTime.from(value);
+          w.uint64((BigInt(kind) << 62n) | ticks);
+        }
+
+        function readDateTime(r: WireReader): DateTime {
+          const bits = r.uint64();
+          return new DateTime(BigInt.asUintN(62, bits), Number(bits >> 62n));
+        }
+
+        """;
+
+    private const string DateTimeOffset = """
+        /** A moment together with the offset of the clock that showed it. */
+        export class DateTimeOffset extends DateTime {
+          /** Minutes that the clock is ahead of UTC. */
+          public readonly offsetMinutes: number;
+
+          constructor(utcTicks: bigint, offsetMinutes: number = 0) {
+            super(utcTicks);
+            this.offsetMinutes = offsetMinutes;
+          }
+        }
+
+        function writeDateTimeOffset(w: WireWriter, value: Date): void {
+          w.int64(DateTime.from(value).ticks);
+          w.int16(value instanceof DateTimeOffset ? value.offsetMinutes : 0);
+          w.skip(6);
+        }
+
+        function readDateTimeOffset(r: WireReader): DateTimeOffset {
+          return r.skipAfter(new DateTimeOffset(r.int64(), r.int16()), 6);
+        }
+
+        """;
+
+    private const string Common = """
         // <auto-generated/>
         // Generated by NxProto (TypeScript). DO NOT EDIT MANUALLY.
 
@@ -43,6 +162,9 @@ internal static class TypeScriptRuntimeTemplate
             return new PacketHeader(view.getUint16(0, true), view.getUint8(2), view.getUint8(3), view.getUint16(4, true));
           }
         }
+
+        /** What a new packet can start with: any of its properties. */
+        export type PacketInit<T> = Partial<Omit<T, "encode">>;
 
         /** Writes little-endian values into a buffer that grows. */
         class WireWriter {

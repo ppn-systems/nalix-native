@@ -19,7 +19,7 @@ public sealed class ProgramTests : IDisposable
         (int code, string output, string errors) = await RunAsync(typeof(AllTypes).Assembly.Location, "--ts", _directory);
 
         Assert.Equal((0, ""), (code, errors));
-        Assert.Contains("Packets: 5", output, StringComparison.Ordinal);
+        Assert.Contains("Packets: 6", output, StringComparison.Ordinal);
         Assert.Contains("src/packets.ts", output, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(_directory, "src", "packets.ts")));
     }

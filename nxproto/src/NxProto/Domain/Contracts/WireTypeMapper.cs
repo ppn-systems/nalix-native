@@ -28,6 +28,13 @@ public static class WireTypeMapper
         {
             return null;
         }
+        if (type.Enumeration is { } declared)
+        {
+            // Without names it is no more than its number.
+            return MapSimple(declared.Underlying) is not WireType.Scalar number || declared.Values.Count == 0
+                ? MapSimple(declared.Underlying)
+                : new WireType.Enumeration(type.Name, number, declared.Values) { IsFlags = declared.IsFlags, Summary = type.Summary };
+        }
 
         // Nalix types are matched by their simple name, so that the namespace may differ between versions.
         switch (type.Name)
@@ -49,11 +56,12 @@ public static class WireTypeMapper
             "System.UInt32" => new WireType.Scalar(ScalarKind.UInt32),
             "System.Int32" or "System.DateOnly" => new WireType.Scalar(ScalarKind.Int32),
             "System.UInt64" => new WireType.Scalar(ScalarKind.UInt64),
-            "System.Int64" or "System.DateTime" or "System.TimeSpan" or "System.TimeOnly" => new WireType.Scalar(ScalarKind.Int64),
+            "System.Int64" or "System.TimeSpan" or "System.TimeOnly" => new WireType.Scalar(ScalarKind.Int64),
             "System.UInt128" => new WireType.Scalar(ScalarKind.UInt128),
             "System.Int128" => new WireType.Scalar(ScalarKind.Int128),
             "System.Single" => new WireType.Scalar(ScalarKind.Single),
             "System.Double" => new WireType.Scalar(ScalarKind.Double),
+            "System.DateTime" => new WireType.Opaque(OpaqueKind.DateTime),
             "System.Guid" => new WireType.Opaque(OpaqueKind.Guid),
             "System.Decimal" => new WireType.Opaque(OpaqueKind.Decimal),
             "System.DateTimeOffset" => new WireType.Opaque(OpaqueKind.DateTimeOffset),
@@ -83,7 +91,7 @@ public static class WireTypeMapper
         }
         if (type.Members.Count > 0)
         {
-            return MapStructure(TypeNames.Of(type), type.Members.Select(m => (TypeNames.Member(m.Name), Map(m))));
+            return MapStructure(TypeNames.Of(type), type.Members.Select(m => (TypeNames.Member(m.Name), m.Summary, Map(m))), type.Summary);
         }
         if (type.Memory.Count > 0)
         {
@@ -97,7 +105,7 @@ public static class WireTypeMapper
                 ? new WireType.Map(key, value)
                 : null,
             ContractType.Tuple when type.Arguments.Count is >= 2 and <= MaximumTupleItems => MapStructure(
-                TypeNames.Of(type), type.Arguments.Select((a, i) => ($"Item{i + 1}", Map(a)))),
+                TypeNames.Of(type), type.Arguments.Select((a, i) => ($"Item{i + 1}", "", Map(a)))),
             _ when IsSequence(type.FullName) => Map(type.Arguments[0]) switch
             {
                 WireType.Scalar { Kind: ScalarKind.UInt8 } => new WireType.Binary(),
@@ -108,18 +116,19 @@ public static class WireTypeMapper
         };
     }
 
-    private static WireType.Composite? MapStructure(string name, IEnumerable<(string Name, WireType? Type)> parts)
+    private static WireType.Composite? MapStructure(
+        string name, IEnumerable<(string Name, string Summary, WireType? Type)> parts, string summary = "")
     {
         List<WireField> fields = [];
-        foreach ((string part, WireType? type) in parts)
+        foreach ((string part, string about, WireType? type) in parts)
         {
             if (type is null || fields.Exists(f => f.Name == part))
             {
                 return null;
             }
-            fields.Add(new WireField(part, type));
+            fields.Add(new WireField(part, type) { Summary = about });
         }
-        return fields.Count > 0 ? new WireType.Composite(name, fields) : null;
+        return fields.Count > 0 ? new WireType.Composite(name, fields) { Summary = summary } : null;
     }
 
     private static bool IsSequence(string fullName) => fullName is ContractType.Array

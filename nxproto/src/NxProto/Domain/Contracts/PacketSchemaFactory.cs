@@ -25,7 +25,7 @@ public static class PacketSchemaFactory
             List<WireField> fields = CreateFields(contract, problems);
             if (problems.Count == known)
             {
-                schemas.Add(new PacketSchema(contract.Name, contract.Opcode, fields));
+                schemas.Add(new PacketSchema(contract.Name, contract.Opcode, fields) { Summary = contract.Summary });
             }
         }
 
@@ -58,7 +58,7 @@ public static class PacketSchemaFactory
             }
             else
             {
-                fields.Add(new WireField(name, type));
+                fields.Add(new WireField(name, type) { Summary = type is WireType.Header ? "" : member.Summary });
             }
         }
 
@@ -76,10 +76,17 @@ public static class PacketSchemaFactory
         return $"type '{type}' has no wire format{cause}{advice}";
     }
 
-    // All structures of the generated code live in one place, whatever namespace they come from.
+    private static string? NameOf(WireType type) => type switch
+    {
+        WireType.Composite composite => composite.Name,
+        WireType.Enumeration enumeration => enumeration.Name,
+        _ => null
+    };
+
+    // All types of the generated code live in one place, whatever namespace they come from.
     private static IEnumerable<string> FindSharedNames(List<PacketSchema> schemas)
         => schemas.Select(s => s.Name)
-            .Concat(PacketSchema.TypesIn(schemas).OfType<WireType.Composite>().Select(s => s.Name))
+            .Concat(PacketSchema.TypesIn(schemas).Select(NameOf).OfType<string>())
             .GroupBy(name => name, StringComparer.Ordinal).Where(g => g.Count() > 1)
             .Select(g => $"Several types are named '{g.Key}'");
 }

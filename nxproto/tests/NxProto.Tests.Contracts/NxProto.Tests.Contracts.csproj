@@ -4,6 +4,8 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- NxProto needs the dependencies next to the assembly. -->
 		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+		<!-- An assembly has its documentation in this file. -->
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 	</PropertyGroup>
 
 	<ItemGroup>

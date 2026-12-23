@@ -17,6 +17,9 @@ public enum OpaqueKind
     /// <summary>The memory layout of a .NET decimal: low, middle, high and flags, each int32.</summary>
     Decimal,
 
+    /// <summary>Ticks of 100 ns since 0001-01-01 in the lower 62 bits and the DateTimeKind in the upper two.</summary>
+    DateTime,
+
     /// <summary>UTC ticks (int64), offset in minutes (int16) and 6 zero bytes.</summary>
     DateTimeOffset
 }

@@ -47,9 +47,9 @@ fn ended_by(end: impl FnOnce(&mut WebSocket<TcpStream>) + Send + 'static) -> Nal
     let session = connected(&url);
     let (sender, ended) = channel();
     session.on_disconnected(move |e| sender.send(e.clone()).unwrap()).detach();
-    let echo = session.request(&Packet::new(ECHO, b"hello"), &RequestOptions::default()).unwrap();
+    let echo = session.request::<Packet>(&Packet::new(ECHO, b"hello")).unwrap();
     assert_eq!(echo.payload, b"hello");
-    let failure = session.request(&Packet::new(HANG_UP, b""), &RequestOptions::default()).unwrap_err();
+    let failure = session.request::<Packet>(&Packet::new(HANG_UP, b"")).unwrap_err();
     let event = ended.recv_timeout(WAIT).unwrap();
     assert_eq!((event.code, event.details.close_code), (failure.code, failure.details.close_code));
     failure
@@ -132,10 +132,10 @@ mod tls {
         session.connect().unwrap();
         for size in [0, 1, 16_384, 16_385, 900_000] {
             let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let reply = session.request(&Packet::new(ECHO, payload.clone()), &RequestOptions::default()).unwrap();
+            let reply = session.request::<Packet>(&Packet::new(ECHO, payload.clone())).unwrap();
             assert!(reply.payload == payload, "echo of {size} bytes differs");
         }
-        let error = session.request(&Packet::new(HANG_UP, b""), &RequestOptions::default()).unwrap_err();
+        let error = session.request::<Packet>(&Packet::new(HANG_UP, b"")).unwrap_err();
         assert_eq!(error.details.reason, ProtocolReason::CONNECTION_RESET, "{}", error.message);
     }
 

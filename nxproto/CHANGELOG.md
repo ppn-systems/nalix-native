@@ -26,12 +26,26 @@
   | C, `T?` | `has_name` and `name` | `name.has_value` and `name.value` |
   | TypeScript | `FIXED_SIZE`, `NALIX_HEADER_SIZE` | `MIN_SIZE`, `PacketHeader.SIZE` |
 
+- **Values** have types that say what they are. The bytes on the wire are the same.
+
+  | C# | C | Rust | TypeScript |
+  | :--- | :--- | :--- | :--- |
+  | `DateTime` | `DateTime`, an `int64_t` | `DateTime`, was `i64` | `Date`, was `bigint` |
+  | `DateTimeOffset` | `DateTimeOffset` | `DateTimeOffset`, was `[u8; 16]` | `Date`, was `Uint8Array` |
+  | `Guid` | `Guid` | `Guid`, was `[u8; 16]` | `string`, was `Uint8Array` |
+  | an enum | constants | a type, was a number | a type, was a number |
+
+- A new packet in Rust has its opcode, as in C and TypeScript.
 - The tool is one project, `NxProto`, in place of `NXProto.Core`, `NXProto.Engine` and `NXProto.Cli`.
 - Public members without `[SerializeOrder]` are included, because Nalix writes them too.
 - An opcode that is only known when the program runs is an error, and so are contracts without any packet.
 
 ### Added
 
+- Constructors in TypeScript take the members: `new LoginRequest({ user: 'ana' })`.
+- `packets_client.rs`, and `packets_client.h` with `packets_client.c`, send and receive the packets through the native client.
+- The `<summary>` comments of the contracts, in the generated code.
+- C: `*_size`, `text_of`, `guid_parse`, `guid_format`, `date_time_from_unix_ms` and `date_time_to_unix_ms`.
 - The other types Nalix can write: dictionaries, nested collections, nullable values everywhere, classes and structs with
   `[GenerateFormatter]`, plain structs, tuples, `Queue<T>`, `Stack<T>`, `ReadOnlyMemory<T>`, `Snowflake` and `BufferLease`.
 - Members of base classes, private members with `[SerializeOrder]`, and fields wrapped by a property.

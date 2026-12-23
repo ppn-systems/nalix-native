@@ -8,6 +8,9 @@
 #include <stdbool.h>
 #include <string.h>
 
+/** Steps of 100 ns since 0001-01-01 in the lower 62 bits; bit 62 is set for UTC. Use date_time_from_unix_ms and date_time_to_unix_ms. */
+typedef int64_t DateTime;
+/** The bytes as .NET holds them. Use guid_parse and guid_format. */
 typedef struct { uint8_t data[16]; } Guid;
 
 // Header at the start of every packet
@@ -20,11 +23,22 @@ typedef struct {
     uint16_t sequence_id;
 } PacketHeader;
 
+/** How an attempt to sign in ended. */
+typedef uint8_t LoginStatus;
+enum {
+    /** The user is signed in now. */
+    LOGIN_STATUS_ACCEPTED = 0,
+    /** There is no such user, or the password is another one. */
+    LOGIN_STATUS_WRONG_PASSWORD = 1,
+    /** The user may not sign in any more. */
+    LOGIN_STATUS_BANNED = 2
+};
+
 // Text is UTF-8 without a terminating zero.
 // A length or count of -1 stands for null.
 typedef struct { int32_t length; uint8_t* data; } Text;
 typedef struct { int32_t count; Text* data; } TextArray;
-typedef struct { bool has_value; int64_t value; } OptionalInt64;
+typedef struct { bool has_value; DateTime value; } OptionalDateTime;
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,23 +50,42 @@ void text_array_free(TextArray* value);
 
 // Structs have the natural layout of the platform, not the one on the wire: always go through these functions.
 // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
+// *_size returns the number of bytes that *_encode needs, or 0 when a value is invalid.
 // *_decode overwrites the packet and returns the number of bytes read, or 0 when the data is incomplete
 // or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one.
 size_t packet_header_encode(const PacketHeader* header, uint8_t* buf, size_t buf_size);
 size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf_size);
 
+/** Text for a packet to send. It uses the given string, which has to stay: never release it with *_free. */
+Text text_of(const char* value);
+
+/** Reads a text like 01234567-89ab-cdef-0123-456789abcdef. Returns false when it is none. */
+bool guid_parse(const char* text, Guid* value);
+/** Writes the 36 characters and a terminating zero. */
+void guid_format(Guid value, char text[37]);
+
+/** Returns the moment in UTC for milliseconds since 1970. */
+DateTime date_time_from_unix_ms(int64_t milliseconds);
+/** Returns milliseconds since 1970, negative before it. */
+int64_t date_time_to_unix_ms(DateTime value);
+
 // ChatMessage: at least 22 bytes, opcode 0x1003
 #define CHAT_MESSAGE_OPCODE 0x1003U
 #define CHAT_MESSAGE_MIN_SIZE 22
 
+/** A message, sent by a client and then pushed to every other one. */
 typedef struct {
     PacketHeader header;
+    /** Name of the user who wrote it. */
     Text sender;
+    /** What the user wrote. */
     Text text;
-    int64_t sent_at;
+    /** When it was written, in UTC. */
+    DateTime sent_at;
 } ChatMessage;
 
 void chat_message_init(ChatMessage* pkt);
+size_t chat_message_size(const ChatMessage* pkt);
 size_t chat_message_encode(const ChatMessage* pkt, uint8_t* buf, size_t buf_size);
 size_t chat_message_decode(ChatMessage* pkt, const uint8_t* buf, size_t buf_size);
 bool chat_message_equals(const ChatMessage* a, const ChatMessage* b);
@@ -62,16 +95,23 @@ void chat_message_free(ChatMessage* pkt);
 #define HISTORY_ITEM_OPCODE 0x1005U
 #define HISTORY_ITEM_MIN_SIZE 27
 
+/** One message of the past. */
 typedef struct {
     PacketHeader header;
+    /** Name of the user who wrote it. */
     Text sender;
+    /** What the user wrote. */
     Text text;
-    int64_t sent_at;
+    /** When it was written, in UTC. */
+    DateTime sent_at;
+    /** Topics of the message. */
     TextArray tags;
+    /** Set by the host on the last item. */
     uint8_t is_end_of_stream;
 } HistoryItem;
 
 void history_item_init(HistoryItem* pkt);
+size_t history_item_size(const HistoryItem* pkt);
 size_t history_item_encode(const HistoryItem* pkt, uint8_t* buf, size_t buf_size);
 size_t history_item_decode(HistoryItem* pkt, const uint8_t* buf, size_t buf_size);
 bool history_item_equals(const HistoryItem* a, const HistoryItem* b);
@@ -81,13 +121,17 @@ void history_item_free(HistoryItem* pkt);
 #define HISTORY_QUERY_OPCODE 0x1004U
 #define HISTORY_QUERY_MIN_SIZE 11
 
+/** Asks for old messages. Answered by a stream of HistoryItem. */
 typedef struct {
     PacketHeader header;
+    /** Most messages to return. */
     int32_t limit;
-    OptionalInt64 before;
+    /** Only messages older than this; null starts at the newest one. */
+    OptionalDateTime before;
 } HistoryQuery;
 
 void history_query_init(HistoryQuery* pkt);
+size_t history_query_size(const HistoryQuery* pkt);
 size_t history_query_encode(const HistoryQuery* pkt, uint8_t* buf, size_t buf_size);
 size_t history_query_decode(HistoryQuery* pkt, const uint8_t* buf, size_t buf_size);
 bool history_query_equals(const HistoryQuery* a, const HistoryQuery* b);
@@ -96,13 +140,17 @@ bool history_query_equals(const HistoryQuery* a, const HistoryQuery* b);
 #define LOGIN_REPLY_OPCODE 0x1002U
 #define LOGIN_REPLY_MIN_SIZE 23
 
+/** Answers a LoginRequest. */
 typedef struct {
     PacketHeader header;
-    uint8_t accepted;
+    /** Whether the user is signed in now, or why not. */
+    LoginStatus status;
+    /** Identifies the user from now on. Empty unless accepted. */
     Guid user_id;
 } LoginReply;
 
 void login_reply_init(LoginReply* pkt);
+size_t login_reply_size(const LoginReply* pkt);
 size_t login_reply_encode(const LoginReply* pkt, uint8_t* buf, size_t buf_size);
 size_t login_reply_decode(LoginReply* pkt, const uint8_t* buf, size_t buf_size);
 bool login_reply_equals(const LoginReply* a, const LoginReply* b);
@@ -111,13 +159,17 @@ bool login_reply_equals(const LoginReply* a, const LoginReply* b);
 #define LOGIN_REQUEST_OPCODE 0x1001U
 #define LOGIN_REQUEST_MIN_SIZE 14
 
+/** Signs a user in. Answered by a LoginReply. */
 typedef struct {
     PacketHeader header;
+    /** Name of the user. */
     Text user;
+    /** Secret of the user. */
     Text password;
 } LoginRequest;
 
 void login_request_init(LoginRequest* pkt);
+size_t login_request_size(const LoginRequest* pkt);
 size_t login_request_encode(const LoginRequest* pkt, uint8_t* buf, size_t buf_size);
 size_t login_request_decode(LoginRequest* pkt, const uint8_t* buf, size_t buf_size);
 bool login_request_equals(const LoginRequest* a, const LoginRequest* b);
@@ -127,14 +179,19 @@ void login_request_free(LoginRequest* pkt);
 #define SENSOR_READING_OPCODE 0x1006U
 #define SENSOR_READING_MIN_SIZE 16
 
+/** A packet of fixed size, as a microcontroller would send it. */
 typedef struct {
     PacketHeader header;
+    /** Identifies the device. */
     uint32_t device_id;
+    /** Degrees Celsius. */
     float temperature;
+    /** Voltage of the battery. */
     uint16_t battery_millivolts;
 } SensorReading;
 
 void sensor_reading_init(SensorReading* pkt);
+size_t sensor_reading_size(const SensorReading* pkt);
 size_t sensor_reading_encode(const SensorReading* pkt, uint8_t* buf, size_t buf_size);
 size_t sensor_reading_decode(SensorReading* pkt, const uint8_t* buf, size_t buf_size);
 bool sensor_reading_equals(const SensorReading* a, const SensorReading* b);

@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import * as P from '../src/packets.js';
 
 test('ChatMessage round trip', () => {
-  const pkt = new P.ChatMessage();
-  pkt.header = new P.PacketHeader(P.ChatMessage.OPCODE, 0, 0, 0x1234);
-  pkt.sender = 'h\u00e9';
-  pkt.text = 'h\u00e9';
-  pkt.sentAt = 123456789012345004n;
+  const pkt = new P.ChatMessage({
+    header: new P.PacketHeader(P.ChatMessage.OPCODE, 0, 0, 0x1234),
+    sender: 'h\u00e9',
+    text: 'h\u00e9',
+    sentAt: new P.DateTime(638000000000000004n),
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength >= P.ChatMessage.MIN_SIZE);
@@ -21,13 +22,14 @@ test('ChatMessage round trip', () => {
 });
 
 test('HistoryItem round trip', () => {
-  const pkt = new P.HistoryItem();
-  pkt.header = new P.PacketHeader(P.HistoryItem.OPCODE, 0, 0, 0x1234);
-  pkt.sender = 'h\u00e9';
-  pkt.text = 'h\u00e9';
-  pkt.sentAt = 123456789012345004n;
-  pkt.tags = ['h\u00e9', 'h\u00e9'];
-  pkt.isEndOfStream = true;
+  const pkt = new P.HistoryItem({
+    header: new P.PacketHeader(P.HistoryItem.OPCODE, 0, 0, 0x1234),
+    sender: 'h\u00e9',
+    text: 'h\u00e9',
+    sentAt: new P.DateTime(638000000000000004n),
+    tags: ['h\u00e9', 'h\u00e9'],
+    isEndOfStream: true,
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength >= P.HistoryItem.MIN_SIZE);
@@ -38,10 +40,11 @@ test('HistoryItem round trip', () => {
 });
 
 test('HistoryQuery round trip', () => {
-  const pkt = new P.HistoryQuery();
-  pkt.header = new P.PacketHeader(P.HistoryQuery.OPCODE, 0, 0, 0x1234);
-  pkt.limit = 2;
-  pkt.before = 123456789012345003n;
+  const pkt = new P.HistoryQuery({
+    header: new P.PacketHeader(P.HistoryQuery.OPCODE, 0, 0, 0x1234),
+    limit: 2,
+    before: new P.DateTime(638000000000000003n),
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength >= P.HistoryQuery.MIN_SIZE);
@@ -52,10 +55,11 @@ test('HistoryQuery round trip', () => {
 });
 
 test('LoginReply round trip', () => {
-  const pkt = new P.LoginReply();
-  pkt.header = new P.PacketHeader(P.LoginReply.OPCODE, 0, 0, 0x1234);
-  pkt.accepted = true;
-  pkt.userId = new Uint8Array(16).fill(0x03);
+  const pkt = new P.LoginReply({
+    header: new P.PacketHeader(P.LoginReply.OPCODE, 0, 0, 0x1234),
+    status: P.LoginStatus.Banned,
+    userId: '00000003-0123-4567-89ab-cdef00000000',
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength === P.LoginReply.MIN_SIZE);
@@ -66,10 +70,11 @@ test('LoginReply round trip', () => {
 });
 
 test('LoginRequest round trip', () => {
-  const pkt = new P.LoginRequest();
-  pkt.header = new P.PacketHeader(P.LoginRequest.OPCODE, 0, 0, 0x1234);
-  pkt.user = 'h\u00e9';
-  pkt.password = 'h\u00e9';
+  const pkt = new P.LoginRequest({
+    header: new P.PacketHeader(P.LoginRequest.OPCODE, 0, 0, 0x1234),
+    user: 'h\u00e9',
+    password: 'h\u00e9',
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength >= P.LoginRequest.MIN_SIZE);
@@ -80,11 +85,12 @@ test('LoginRequest round trip', () => {
 });
 
 test('SensorReading round trip', () => {
-  const pkt = new P.SensorReading();
-  pkt.header = new P.PacketHeader(P.SensorReading.OPCODE, 0, 0, 0x1234);
-  pkt.deviceId = 2;
-  pkt.temperature = -3.25;
-  pkt.batteryMillivolts = 4;
+  const pkt = new P.SensorReading({
+    header: new P.PacketHeader(P.SensorReading.OPCODE, 0, 0, 0x1234),
+    deviceId: 2,
+    temperature: -3.25,
+    batteryMillivolts: 4,
+  });
 
   const encoded = pkt.encode();
   assert.ok(encoded.byteLength === P.SensorReading.MIN_SIZE);

@@ -1,8 +1,9 @@
 /*
- * Uses the library through nalix.h only, as any foreign program would. Offline checks always run; with NALIX_INTEROP_TCP
+ * Uses the library through nalix.h only, as any foreign program would, and with the packets NxProto generates. Offline checks always run; with NALIX_INTEROP_TCP
  * and NALIX_INTEROP_WS set (tests/with-interop-host.sh) it also talks to a real Nalix host.
  */
 #include "nalix.h"
+#include "packets_client.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,42 @@ static void stream(nalix_session_t* session, uint8_t n) {
     nalix_stream_close(items);
 }
 
+/* The same with generated packets. */
+static void typed(nalix_session_t* session) {
+    uint8_t data[2000];
+    EchoPacket echo, echoed;
+    CountPacket count, item;
+    nalix_packet_t reply;
+    nalix_stream_t* items = NULL;
+    int32_t seen = 0;
+    bool last = false;
+
+    memset(data, 7, sizeof data);
+    echo_packet_init(&echo);
+    echo.data.count = sizeof data;
+    echo.data.data = data;
+    CHECK(echo_packet_send(session, &echo) == NALIX_OK);
+    CHECK(echo_packet_request(session, &echo, 0, &reply) == NALIX_OK);
+    CHECK(count_packet_read(&item, &reply) == NALIX_INVALID_ARGUMENT);
+    CHECK(echo_packet_read(&echoed, &reply) == NALIX_OK);
+    CHECK(echoed.data.count == echo.data.count && memcmp(echoed.data.data, data, sizeof data) == 0);
+    echo_packet_free(&echoed);
+    reply.payload_len = 100;
+    CHECK(echo_packet_read(&echoed, &reply) == NALIX_DATA_LOSS && echoed.data.data == NULL);
+    nalix_packet_free(&reply);
+
+    count_packet_init(&count);
+    count.value = 50;
+    CHECK(count_packet_stream(session, &count, 5000, &items) == NALIX_OK);
+    while (!last && count_packet_next(&item, items) == NALIX_OK) {
+        CHECK(item.value == seen);
+        seen++;
+        last = item.is_end_of_stream != 0;
+    }
+    CHECK(last && seen == 50);
+    nalix_stream_close(items);
+}
+
 static void offline(void) {
     nalix_stream_t* items = NULL;
     nalix_config_t config;
@@ -105,6 +142,19 @@ static void offline(void) {
     nalix_last_error(&error);
     CHECK(error.code == NALIX_UNAVAILABLE && error.message[0] != '\0');
     CHECK(nalix_session_state(session) == NALIX_STATE_TRANSIENT_FAILURE);
+
+    {
+        EchoPacket echo;
+        nalix_packet_t reply;
+        echo_packet_init(&echo);
+        CHECK(echo_packet_send(session, &echo) == NALIX_UNAVAILABLE);
+        CHECK(echo_packet_request(session, &echo, 10, &reply) == NALIX_UNAVAILABLE && reply.payload_len == 0);
+        CHECK(echo_packet_stream(session, &echo, 0, &items) == NALIX_UNAVAILABLE && items == NULL);
+        CHECK(echo_packet_next(&echo, NULL) == NALIX_INVALID_ARGUMENT);
+        echo.data.count = 5; /* but no data */
+        CHECK(echo_packet_send(session, &echo) == NALIX_INVALID_ARGUMENT);
+        CHECK(echo_packet_send(session, NULL) == NALIX_INVALID_ARGUMENT);
+    }
     nalix_session_destroy(session);
     nalix_session_destroy(NULL);
 }
@@ -133,6 +183,7 @@ static void online(const char* url) {
     echo(session, 100000);
     stream(session, 1);
     stream(session, 100);
+    typed(session);
     CHECK(nalix_session_ping(session, 0, &round_trip) == NALIX_OK && round_trip > 0);
     CHECK(nalix_session_sync_time(session, 0, &offset) == NALIX_OK && offset < 5000 && offset > -5000);
     CHECK(nalix_session_rekey(session, 0) == NALIX_OK);

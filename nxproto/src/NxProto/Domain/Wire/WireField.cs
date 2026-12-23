@@ -10,6 +10,9 @@ namespace NxProto.Domain.Wire;
 /// <param name="Type">Wire format of the value.</param>
 public sealed record WireField(string Name, WireType Type)
 {
+    /// <summary>What the contract says about the member, in one line; empty when it says nothing.</summary>
+    public string Summary { get; init; } = "";
+
     /// <summary>The header every packet starts with.</summary>
     public static WireField Header { get; } = new("Header", new WireType.Header());
 

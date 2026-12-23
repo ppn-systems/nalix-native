@@ -14,8 +14,13 @@ internal static class TypeScriptModuleTemplate
     public static string Render(IReadOnlyList<PacketSchema> packets)
     {
         CodeBuilder code = new();
-        _ = code.AppendLine(TypeScriptRuntimeTemplate.Code);
-        foreach (WireType.Composite composite in PacketSchema.TypesIn(packets).OfType<WireType.Composite>())
+        List<WireType> types = PacketSchema.TypesIn(packets);
+        TypeScriptRuntimeTemplate.Write(code, types);
+        foreach (WireType.Enumeration enumeration in types.OfType<WireType.Enumeration>())
+        {
+            WriteEnumeration(code, enumeration);
+        }
+        foreach (WireType.Composite composite in types.OfType<WireType.Composite>())
         {
             WriteStructure(code, composite);
         }
@@ -26,12 +31,42 @@ internal static class TypeScriptModuleTemplate
         return code.ToString();
     }
 
+    // An object and a type of the same name work like an enum, also where types are only stripped.
+    private static void WriteEnumeration(CodeBuilder code, WireType.Enumeration enumeration)
+    {
+        string name = enumeration.Name;
+        WriteSummary(code, enumeration.Summary, "");
+        _ = code.AppendLine($"export const {name} = {{");
+        foreach (WireEnumValue value in enumeration.Values)
+        {
+            WriteSummary(code, value.Summary, "  ");
+            _ = code.AppendLine($"  {value.Name}: {TypeScriptTypeMapper.Number(enumeration, value.Value)},");
+        }
+        _ = code.AppendLine("} as const;");
+        WriteSummary(code, enumeration.Summary, "");
+        _ = code.AppendLine(enumeration.IsFlags
+            ? $"export type {name} = {TypeScriptTypeMapper.Name(enumeration.Number)};"
+            : $"export type {name} = (typeof {name})[keyof typeof {name}];").AppendLine();
+    }
+
+    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    {
+        if (summary.Length > 0)
+        {
+            _ = code.AppendLine($"{indent}/** {Escape(summary)} */");
+        }
+    }
+
+    private static string Escape(string summary) => summary.Replace("*/", "*\\/", StringComparison.Ordinal);
+
     private static void WriteStructure(CodeBuilder code, WireType.Composite composite)
     {
         WireField[] named = [.. composite.Fields.Where(f => !f.IsPadding)];
+        WriteSummary(code, composite.Summary, "");
         _ = code.AppendLine($"export interface {composite.Name} {{");
         foreach (WireField field in named)
         {
+            WriteSummary(code, field.Summary, "  ");
             _ = code.AppendLine($"  {TypeScriptTypeMapper.Property(field.Name)}: {TypeScriptTypeMapper.Name(field.Type)};");
         }
         _ = code.AppendLine($$"""
@@ -75,8 +110,12 @@ internal static class TypeScriptModuleTemplate
     private static void WritePacket(CodeBuilder code, PacketSchema packet)
     {
         string name = packet.Name;
+        _ = code.AppendLine("/**");
+        if (packet.Summary.Length > 0)
+        {
+            _ = code.AppendLine($" * {Escape(packet.Summary)}\n *");
+        }
         _ = code.AppendLine($$"""
-            /**
              * {{name}}: {{(packet.IsVariable ? "at least " : "")}}{{packet.MinimumSize}} bytes, opcode 0x{{packet.Opcode:X4}}.
              */
             export class {{name}} {
@@ -87,11 +126,24 @@ internal static class TypeScriptModuleTemplate
             """);
         foreach (WireField field in packet.Fields)
         {
-            string value = TypeScriptTypeMapper.Default(field.Type);
-            _ = code.AppendLine($"  public {TypeScriptTypeMapper.Property(field.Name)}: {TypeScriptTypeMapper.Name(field.Type)} = {value};");
+            WriteSummary(code, field.Summary, "  ");
+            _ = code.AppendLine($"  public {TypeScriptTypeMapper.Property(field.Name)}: {TypeScriptTypeMapper.Name(field.Type)};");
         }
 
         _ = code.AppendLine($$"""
+
+              /** Starts with the given properties; all others are zero, empty or null. */
+              constructor(init: PacketInit<{{name}}> = {}) {
+            """);
+        foreach (WireField field in packet.Fields)
+        {
+            string property = TypeScriptTypeMapper.Property(field.Name);
+            string value = field.IsHeader ? $"new PacketHeader({name}.OPCODE)" : TypeScriptTypeMapper.Default(field.Type);
+            _ = code.AppendLine($"    this.{property} = init.{property} ?? {value};");
+        }
+
+        _ = code.AppendLine($$"""
+              }
 
               public encode(): Uint8Array {
                 const w = new WireWriter({{name}}.MIN_SIZE);
@@ -107,14 +159,14 @@ internal static class TypeScriptModuleTemplate
 
               public static decode(raw: Uint8Array | ArrayBuffer): {{name}} {
                 const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-                const pkt = new {{name}}();
+                return new {{name}}({
             """);
         foreach (WireField field in packet.Fields)
         {
-            _ = code.AppendLine($"    pkt.{TypeScriptTypeMapper.Property(field.Name)} = {TypeScriptTypeMapper.Read(field.Type)};");
+            _ = code.AppendLine($"      {TypeScriptTypeMapper.Property(field.Name)}: {TypeScriptTypeMapper.Read(field.Type)},");
         }
         _ = code.AppendLine("""
-                return pkt;
+                });
               }
             }
 

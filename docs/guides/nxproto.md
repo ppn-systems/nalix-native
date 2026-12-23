@@ -5,6 +5,7 @@ How to declare packets in C# and generate code for other languages from them.
 ## Declaring packets
 
 ```csharp
+/// <summary>A message, sent by a client and then pushed to every other one.</summary>
 [Packet]
 [GenerateFormatter]
 [SerializePackable(SerializeLayout.Explicit)]
@@ -28,8 +29,9 @@ public sealed partial class ChatMessage : PacketBase<ChatMessage>, IPacketStatic
   of declaration, base classes first. Two members cannot share a number.
 - The packet header comes first and need not be declared.
 - Members can have the types in the [type mapping](../type-mapping.md).
+- The `<summary>` of a packet, a member, an enum or one of its values becomes a comment in the generated code. An assembly
+  has them in the `.xml` file next to it, which the compiler writes with `<GenerateDocumentationFile>`.
 - A packet that implements `IPacketStreamable` can be streamed by the clients, once its `IsEndOfStream` has a number too.
-
 - Names have to stay different in the generated code, where `UserId` and `User_Id` are both `user_id`, and a type cannot have
   the name of one the code brings along, such as `PacketHeader`. NxProto names what clashes.
 
@@ -67,22 +69,25 @@ reported at once, and nothing is written then.
 
 | Language | Files |
 | :--- | :--- |
-| C | `include/packets.h`, `src/packets.c`, `tests/packets_test.c` |
-| Rust | `src/packets.rs`, `src/packets_tests.rs` |
+| C | `include/packets.h`, `src/packets.c`, `include/packets_client.h`, `src/packets_client.c`, `tests/packets_test.c` |
+| Rust | `src/packets.rs`, `src/packets_client.rs`, `src/packets_tests.rs` |
 | TypeScript | `src/packets.ts`, `tests/packets.test.ts` |
 
-The tests check that every packet survives a round trip. Generate again whenever the contracts change, and do not edit the
+The files named `packets_client` connect the packets to the [native client](../../clients/native); leave them out if you do
+not use it. The TypeScript client needs none. The tests check that every packet survives a round trip. Generate again whenever the contracts change, and do not edit the
 files.
 
 A packet has the same parts everywhere, named in the style of the language:
 
 | | C | Rust | TypeScript |
 | :--- | :--- | :--- | :--- |
+| New | `chat_message_init` | `ChatMessage { text, ..Default::default() }` | `new ChatMessage({ text })` |
 | Opcode | `CHAT_MESSAGE_OPCODE` | `ChatMessage::OPCODE` | `ChatMessage.OPCODE` |
 | Smallest size | `CHAT_MESSAGE_MIN_SIZE` | `ChatMessage::MIN_SIZE` | `ChatMessage.MIN_SIZE` |
 | Write | `chat_message_encode` | `encode` | `encode` |
 | Read | `chat_message_decode` | `ChatMessage::decode` | `ChatMessage.decode` |
 | A member `SentAt` | `sent_at` | `sent_at` | `sentAt` |
+| A value `LoginStatus.WrongPassword` | `LOGIN_STATUS_WRONG_PASSWORD` | `LoginStatus::WRONG_PASSWORD` | `LoginStatus.WrongPassword` |
 
 Next: use the packets with a client in [TypeScript](typescript.md), [Rust](rust.md) or [C](c.md), or
 [on their own](generated-code.md).

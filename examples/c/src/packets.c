@@ -4,14 +4,15 @@
 #include "packets.h"
 #include <stdlib.h>
 
-// A buffer and how much of it is used. After the first failure ok is false and nothing more happens.
+// A buffer and how much of it is used. After the first failure ok is false and nothing more happens. A writer without
+// a buffer only counts.
 typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
 typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
 static void nx_put(NxWriter* w, const void* data, size_t size)
 {
     if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
-    memcpy(w->buf + w->used, data, size);
+    if (w->buf) memcpy(w->buf + w->used, data, size);
     w->used += size;
 }
 
@@ -129,19 +130,19 @@ static bool nx_equal_text(Text a, Text b)
     return a.length <= 0 || memcmp(a.data, b.data, (size_t)a.length) == 0;
 }
 
-static void nx_write_int64(NxWriter* w, int64_t value)
+static void nx_write_date_time(NxWriter* w, DateTime value)
 {
     nx_put_le(w, (uint64_t)value, 8);
 }
 
-static int64_t nx_read_int64(NxReader* r)
+static DateTime nx_read_date_time(NxReader* r)
 {
-    int64_t value;
-    value = (int64_t)nx_get_le(r, 8);
+    DateTime value;
+    value = (DateTime)nx_get_le(r, 8);
     return value;
 }
 
-static bool nx_equal_int64(int64_t a, int64_t b)
+static bool nx_equal_date_time(DateTime a, DateTime b)
 {
     return a == b;
 }
@@ -208,24 +209,41 @@ static bool nx_equal_int32(int32_t a, int32_t b)
     return a == b;
 }
 
-static void nx_write_optional_int64(NxWriter* w, OptionalInt64 value)
+static void nx_write_optional_date_time(NxWriter* w, OptionalDateTime value)
 {
     nx_put_le(w, value.has_value ? 1 : 0, 1);
-    if (value.has_value) nx_write_int64(w, value.value);
+    if (value.has_value) nx_write_date_time(w, value.value);
 }
 
-static OptionalInt64 nx_read_optional_int64(NxReader* r)
+static OptionalDateTime nx_read_optional_date_time(NxReader* r)
 {
-    OptionalInt64 value;
+    OptionalDateTime value;
     memset(&value, 0, sizeof(value));
     value.has_value = nx_get_flag(r);
-    if (value.has_value) value.value = nx_read_int64(r);
+    if (value.has_value) value.value = nx_read_date_time(r);
     return value;
 }
 
-static bool nx_equal_optional_int64(OptionalInt64 a, OptionalInt64 b)
+static bool nx_equal_optional_date_time(OptionalDateTime a, OptionalDateTime b)
 {
-    return a.has_value == b.has_value && (!a.has_value || nx_equal_int64(a.value, b.value));
+    return a.has_value == b.has_value && (!a.has_value || nx_equal_date_time(a.value, b.value));
+}
+
+static void nx_write_enum_login_status(NxWriter* w, LoginStatus value)
+{
+    nx_put_le(w, (uint64_t)value, 1);
+}
+
+static LoginStatus nx_read_enum_login_status(NxReader* r)
+{
+    LoginStatus value;
+    value = (LoginStatus)nx_get_le(r, 1);
+    return value;
+}
+
+static bool nx_equal_enum_login_status(LoginStatus a, LoginStatus b)
+{
+    return a == b;
 }
 
 static void nx_write_guid(NxWriter* w, Guid value)
@@ -315,6 +333,68 @@ size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf
     return r.ok ? r.used : 0;
 }
 
+Text text_of(const char* value)
+{
+    size_t length = value ? strlen(value) : 0;
+    Text text = { length > INT32_MAX ? INT32_MAX : (int32_t)length, NULL };
+    memcpy(&text.data, &value, sizeof(value)); // the only way past const without a warning
+    return text;
+}
+
+// The place of each printed byte: .NET holds the first three groups in little-endian order.
+static const uint8_t nx_guid_order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+static bool nx_is_guid_dash(size_t byte)
+{
+    return byte == 4 || byte == 6 || byte == 8 || byte == 10;
+}
+
+bool guid_parse(const char* text, Guid* value)
+{
+    Guid parsed = { { 0 } };
+    if (!text || !value) return false;
+    for (size_t i = 0; i < 16; i++) {
+        unsigned byte = 0;
+        if (nx_is_guid_dash(i) && *text++ != '-') return false;
+        for (int digit = 0; digit < 2; digit++) {
+            char c = *text;
+            if (c >= '0' && c <= '9') byte = byte << 4 | (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') byte = byte << 4 | (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') byte = byte << 4 | (unsigned)(c - 'A' + 10);
+            else return false;
+            text++;
+        }
+        parsed.data[nx_guid_order[i]] = (uint8_t)byte;
+    }
+    if (*text) return false;
+    *value = parsed;
+    return true;
+}
+
+void guid_format(Guid value, char text[37])
+{
+    for (size_t i = 0; i < 16; i++) {
+        uint8_t byte = value.data[nx_guid_order[i]];
+        if (nx_is_guid_dash(i)) *text++ = '-';
+        *text++ = "0123456789abcdef"[byte >> 4];
+        *text++ = "0123456789abcdef"[byte & 15];
+    }
+    *text = 0;
+}
+
+DateTime date_time_from_unix_ms(int64_t milliseconds)
+{
+    const int64_t epoch = 62135596800000, last = 253402300799999; // the years 1 to 9999
+    if (milliseconds < -epoch) milliseconds = -epoch;
+    if (milliseconds > last) milliseconds = last;
+    return (milliseconds + epoch) * 10000 | (int64_t)1 << 62;
+}
+
+int64_t date_time_to_unix_ms(DateTime value)
+{
+    return (int64_t)(((uint64_t)value & (UINT64_MAX >> 2)) / 10000) - 62135596800000;
+}
+
 void chat_message_init(ChatMessage* pkt)
 {
     if (!pkt) return;
@@ -329,15 +409,25 @@ void chat_message_free(ChatMessage* pkt)
     text_free(&pkt->text);
 }
 
-size_t chat_message_encode(const ChatMessage* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_chat_message(const ChatMessage* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_text(&w, pkt->sender);
     nx_write_text(&w, pkt->text);
-    nx_write_int64(&w, pkt->sent_at);
+    nx_write_date_time(&w, pkt->sent_at);
     return w.ok ? w.used : 0;
+}
+
+size_t chat_message_size(const ChatMessage* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_chat_message(pkt, w) : 0;
+}
+
+size_t chat_message_encode(const ChatMessage* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_chat_message(pkt, w) : 0;
 }
 
 size_t chat_message_decode(ChatMessage* pkt, const uint8_t* buf, size_t buf_size)
@@ -348,7 +438,7 @@ size_t chat_message_decode(ChatMessage* pkt, const uint8_t* buf, size_t buf_size
     pkt->header = nx_read_header(&r);
     pkt->sender = nx_read_text(&r);
     pkt->text = nx_read_text(&r);
-    pkt->sent_at = nx_read_int64(&r);
+    pkt->sent_at = nx_read_date_time(&r);
     if (!r.ok) {
         chat_message_free(pkt);
         memset(pkt, 0, sizeof(*pkt));
@@ -363,7 +453,7 @@ bool chat_message_equals(const ChatMessage* a, const ChatMessage* b)
     if (!nx_equal_header(a->header, b->header)) return false;
     if (!nx_equal_text(a->sender, b->sender)) return false;
     if (!nx_equal_text(a->text, b->text)) return false;
-    if (!nx_equal_int64(a->sent_at, b->sent_at)) return false;
+    if (!nx_equal_date_time(a->sent_at, b->sent_at)) return false;
     return true;
 }
 
@@ -382,17 +472,27 @@ void history_item_free(HistoryItem* pkt)
     text_array_free(&pkt->tags);
 }
 
-size_t history_item_encode(const HistoryItem* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_history_item(const HistoryItem* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_text(&w, pkt->sender);
     nx_write_text(&w, pkt->text);
-    nx_write_int64(&w, pkt->sent_at);
+    nx_write_date_time(&w, pkt->sent_at);
     nx_write_text_array(&w, pkt->tags);
     nx_write_bool(&w, pkt->is_end_of_stream);
     return w.ok ? w.used : 0;
+}
+
+size_t history_item_size(const HistoryItem* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_history_item(pkt, w) : 0;
+}
+
+size_t history_item_encode(const HistoryItem* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_history_item(pkt, w) : 0;
 }
 
 size_t history_item_decode(HistoryItem* pkt, const uint8_t* buf, size_t buf_size)
@@ -403,7 +503,7 @@ size_t history_item_decode(HistoryItem* pkt, const uint8_t* buf, size_t buf_size
     pkt->header = nx_read_header(&r);
     pkt->sender = nx_read_text(&r);
     pkt->text = nx_read_text(&r);
-    pkt->sent_at = nx_read_int64(&r);
+    pkt->sent_at = nx_read_date_time(&r);
     pkt->tags = nx_read_text_array(&r);
     pkt->is_end_of_stream = nx_read_bool(&r);
     if (!r.ok) {
@@ -420,7 +520,7 @@ bool history_item_equals(const HistoryItem* a, const HistoryItem* b)
     if (!nx_equal_header(a->header, b->header)) return false;
     if (!nx_equal_text(a->sender, b->sender)) return false;
     if (!nx_equal_text(a->text, b->text)) return false;
-    if (!nx_equal_int64(a->sent_at, b->sent_at)) return false;
+    if (!nx_equal_date_time(a->sent_at, b->sent_at)) return false;
     if (!nx_equal_text_array(a->tags, b->tags)) return false;
     if (!nx_equal_bool(a->is_end_of_stream, b->is_end_of_stream)) return false;
     return true;
@@ -433,14 +533,24 @@ void history_query_init(HistoryQuery* pkt)
     pkt->header.opcode = HISTORY_QUERY_OPCODE;
 }
 
-size_t history_query_encode(const HistoryQuery* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_history_query(const HistoryQuery* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_int32(&w, pkt->limit);
-    nx_write_optional_int64(&w, pkt->before);
+    nx_write_optional_date_time(&w, pkt->before);
     return w.ok ? w.used : 0;
+}
+
+size_t history_query_size(const HistoryQuery* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_history_query(pkt, w) : 0;
+}
+
+size_t history_query_encode(const HistoryQuery* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_history_query(pkt, w) : 0;
 }
 
 size_t history_query_decode(HistoryQuery* pkt, const uint8_t* buf, size_t buf_size)
@@ -450,7 +560,7 @@ size_t history_query_decode(HistoryQuery* pkt, const uint8_t* buf, size_t buf_si
     NxReader r = { buf, buf_size, 0, true };
     pkt->header = nx_read_header(&r);
     pkt->limit = nx_read_int32(&r);
-    pkt->before = nx_read_optional_int64(&r);
+    pkt->before = nx_read_optional_date_time(&r);
     if (!r.ok) {
         memset(pkt, 0, sizeof(*pkt));
         return 0;
@@ -463,7 +573,7 @@ bool history_query_equals(const HistoryQuery* a, const HistoryQuery* b)
     if (!a || !b) return false;
     if (!nx_equal_header(a->header, b->header)) return false;
     if (!nx_equal_int32(a->limit, b->limit)) return false;
-    if (!nx_equal_optional_int64(a->before, b->before)) return false;
+    if (!nx_equal_optional_date_time(a->before, b->before)) return false;
     return true;
 }
 
@@ -474,14 +584,24 @@ void login_reply_init(LoginReply* pkt)
     pkt->header.opcode = LOGIN_REPLY_OPCODE;
 }
 
-size_t login_reply_encode(const LoginReply* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_login_reply(const LoginReply* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
-    nx_write_bool(&w, pkt->accepted);
+    nx_write_enum_login_status(&w, pkt->status);
     nx_write_guid(&w, pkt->user_id);
     return w.ok ? w.used : 0;
+}
+
+size_t login_reply_size(const LoginReply* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_login_reply(pkt, w) : 0;
+}
+
+size_t login_reply_encode(const LoginReply* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_login_reply(pkt, w) : 0;
 }
 
 size_t login_reply_decode(LoginReply* pkt, const uint8_t* buf, size_t buf_size)
@@ -490,7 +610,7 @@ size_t login_reply_decode(LoginReply* pkt, const uint8_t* buf, size_t buf_size)
     memset(pkt, 0, sizeof(*pkt));
     NxReader r = { buf, buf_size, 0, true };
     pkt->header = nx_read_header(&r);
-    pkt->accepted = nx_read_bool(&r);
+    pkt->status = nx_read_enum_login_status(&r);
     pkt->user_id = nx_read_guid(&r);
     if (!r.ok) {
         memset(pkt, 0, sizeof(*pkt));
@@ -503,7 +623,7 @@ bool login_reply_equals(const LoginReply* a, const LoginReply* b)
 {
     if (!a || !b) return false;
     if (!nx_equal_header(a->header, b->header)) return false;
-    if (!nx_equal_bool(a->accepted, b->accepted)) return false;
+    if (!nx_equal_enum_login_status(a->status, b->status)) return false;
     if (!nx_equal_guid(a->user_id, b->user_id)) return false;
     return true;
 }
@@ -522,14 +642,24 @@ void login_request_free(LoginRequest* pkt)
     text_free(&pkt->password);
 }
 
-size_t login_request_encode(const LoginRequest* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_login_request(const LoginRequest* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_text(&w, pkt->user);
     nx_write_text(&w, pkt->password);
     return w.ok ? w.used : 0;
+}
+
+size_t login_request_size(const LoginRequest* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_login_request(pkt, w) : 0;
+}
+
+size_t login_request_encode(const LoginRequest* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_login_request(pkt, w) : 0;
 }
 
 size_t login_request_decode(LoginRequest* pkt, const uint8_t* buf, size_t buf_size)
@@ -564,15 +694,25 @@ void sensor_reading_init(SensorReading* pkt)
     pkt->header.opcode = SENSOR_READING_OPCODE;
 }
 
-size_t sensor_reading_encode(const SensorReading* pkt, uint8_t* buf, size_t buf_size)
+static size_t nx_encode_sensor_reading(const SensorReading* pkt, NxWriter w)
 {
-    if (!pkt || !buf) return 0;
-    NxWriter w = { buf, buf_size, 0, true };
     nx_write_header(&w, pkt->header);
     nx_write_uint32(&w, pkt->device_id);
     nx_write_float(&w, pkt->temperature);
     nx_write_uint16(&w, pkt->battery_millivolts);
     return w.ok ? w.used : 0;
+}
+
+size_t sensor_reading_size(const SensorReading* pkt)
+{
+    NxWriter w = { NULL, SIZE_MAX, 0, true };
+    return pkt ? nx_encode_sensor_reading(pkt, w) : 0;
+}
+
+size_t sensor_reading_encode(const SensorReading* pkt, uint8_t* buf, size_t buf_size)
+{
+    NxWriter w = { buf, buf_size, 0, true };
+    return pkt && buf ? nx_encode_sensor_reading(pkt, w) : 0;
 }
 
 size_t sensor_reading_decode(SensorReading* pkt, const uint8_t* buf, size_t buf_size)

@@ -20,7 +20,8 @@ internal sealed record CTypeMapper(string Name, string Id)
         WireType.Binary => new("ByteArray", "byte_array"),
         WireType.Scalar scalar => OfScalar(scalar.Kind),
         WireType.Opaque opaque => new(opaque.Kind.ToString(), CaseStyle.Snake(opaque.Kind.ToString())),
-        WireType.Composite composite => new(composite.Name, CNaming.Function(composite.Name)),
+        WireType.Composite composite => new(composite.Name, "struct_" + CNaming.Function(composite.Name)),
+        WireType.Enumeration enumeration => new(enumeration.Name, "enum_" + CNaming.Function(enumeration.Name)),
         WireType.Sequence sequence => new(Stem(sequence.Element) + "Array", Of(sequence.Element).Id + "_array"),
         WireType.Map map => new($"{Stem(map.Key)}{Stem(map.Value)}Map", $"{Of(map.Key).Id}_{Of(map.Value).Id}_map"),
         WireType.Nullable nullable => new("Optional" + Stem(nullable.Value), "optional_" + Of(nullable.Value).Id),
@@ -30,6 +31,10 @@ internal sealed record CTypeMapper(string Name, string Id)
     /// <summary>Returns the name of the struct that holds one pair of a map.</summary>
     public static string EntryName(WireType.Map map) => Of(map).Name[..^"Map".Length] + "Entry";
 
+    /// <summary>Whether <c>DateTime</c> is needed: packets use it or a type that is made of it.</summary>
+    public static bool UsesDateTime(IEnumerable<WireType> types)
+        => types.Any(t => t is WireType.Opaque { Kind: OpaqueKind.DateTime or OpaqueKind.DateTimeOffset });
+
     /// <summary>Whether values own heap memory after they were read.</summary>
     public static bool OwnsMemory(WireType type) => type is WireType.Prefixed || type.Parts.Any(OwnsMemory);
 
@@ -37,7 +42,7 @@ internal sealed record CTypeMapper(string Name, string Id)
     /// Name of the function that releases a value that owns memory. Types that share a C type share the function.
     /// </summary>
     public static string FreeFunction(WireType type) => type is WireType.Composite
-        ? Of(type).Id + "_free"
+        ? CNaming.Function(Of(type).Name) + "_free"
         : CaseStyle.Snake(Of(type).Name).Replace("u_int", "uint", StringComparison.Ordinal) + "_free";
 
     // A bool is kept as a byte: its size depends on the compiler.

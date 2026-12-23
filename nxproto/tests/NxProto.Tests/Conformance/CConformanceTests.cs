@@ -18,6 +18,7 @@ public sealed class CConformanceTests : WireConformance
         _ = await Task.WhenAll(
             RunAsync("gcc", [.. options, "src/packets.c", "driver.c", "-o", "driver"]),
             RunAsync("gcc", [.. options, "src/packets.c", "tests/packets_test.c", "-o", "packets_test"]),
+            RunAsync("gcc", ["-pedantic", .. options, "-I" + ClientHeaders, "-fsyntax-only", "src/packets_client.c"]),
             RunAsync("g++", ["-Wall", "-Wextra", "-Werror", "-fsyntax-only", "header.cpp"]));
 
         _ = await RunAsync(Path.Combine(Folder, "packets_test"), []);

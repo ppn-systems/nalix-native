@@ -12,6 +12,9 @@ namespace NxProto.Infrastructure.Contracts;
 /// <param name="Describe">Returns the type. Only called for members that are serialized.</param>
 internal sealed record DeclaredMember(string Name, Func<ContractType> Describe)
 {
+    /// <summary>The documentation of the member in one line, or an empty text.</summary>
+    public string Summary { get; init; } = "";
+
     /// <summary>Whether the type holds no references anywhere.</summary>
     public bool IsUnmanaged { get; init; }
 

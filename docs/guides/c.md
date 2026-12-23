@@ -44,43 +44,86 @@ that many packets answer is read with `nalix_session_stream` and `nalix_stream_n
 
 ## Generated packets
 
-Generated code includes the 6-byte header, a session wants the payload after it:
+Compile the two files NxProto generated, `packets.c` and `packets_client.c`, with your program. For every packet there are
+functions that send and read it:
 
 ```c
-#include "nalix.h"
-#include "packets.h"
+#include "packets_client.h"
+#include <stdio.h>
 
-nalix_status_t send_chat(nalix_session_t *session, const ChatMessage *chat)
+nalix_status_t chat(nalix_session_t *session)
 {
-    uint8_t buffer[1024];
-    size_t size = chat_message_encode(chat, buffer, sizeof(buffer));
-    if (size == 0) return NALIX_INVALID_ARGUMENT;
-    return nalix_session_send(session, CHAT_MESSAGE_OPCODE, buffer + PACKET_HEADER_SIZE, size - PACKET_HEADER_SIZE, NULL);
+    LoginRequest login;
+    login_request_init(&login);
+    login.user = text_of("ana"); /* uses the string, so do not free it */
+    login.password = text_of("secret");
+
+    nalix_packet_t received;
+    nalix_status_t status = login_request_request(session, &login, 0, &received);
+    if (status != NALIX_OK) return status;
+
+    LoginReply reply;
+    status = login_reply_read(&reply, &received);
+    nalix_packet_free(&received);
+    if (status != NALIX_OK) return status;
+    if (reply.status != LOGIN_STATUS_ACCEPTED) return NALIX_UNAUTHENTICATED;
+
+    char id[37];
+    guid_format(reply.user_id, id);
+    printf("signed in as %s\n", id);
+
+    ChatMessage message;
+    chat_message_init(&message);
+    message.text = text_of("hello");
+    message.sent_at = date_time_from_unix_ms(1700000000000);
+    return chat_message_send(session, &message);
 }
 ```
 
-To read a packet, put a header in front of its payload again:
+Pushes arrive in the callback of the session. `*_read` tells whether a packet is the one it reads:
 
 ```c
-#include "nalix.h"
-#include "packets.h"
-#include <stdlib.h>
+#include "packets_client.h"
+#include <stdio.h>
 
-bool read_chat(const nalix_packet_t *packet, ChatMessage *chat)
+void on_packet(const nalix_packet_t *received, void *user_data)
 {
-    size_t size = PACKET_HEADER_SIZE + packet->payload_len;
-    uint8_t *buffer = malloc(size);
-    if (!buffer) return false;
-
-    PacketHeader header = { packet->opcode, packet->flags, packet->priority, packet->sequence_id };
-    packet_header_encode(&header, buffer, size);
-    if (packet->payload_len > 0) memcpy(buffer + PACKET_HEADER_SIZE, packet->payload, packet->payload_len);
-
-    bool ok = chat_message_decode(chat, buffer, size) > 0; /* later: chat_message_free(chat) */
-    free(buffer);
-    return ok;
+    (void)user_data;
+    ChatMessage chat;
+    if (chat_message_read(&chat, received) == NALIX_OK) {
+        printf("%.*s\n", (int)chat.text.length, (const char *)chat.text.data);
+        chat_message_free(&chat);
+    }
 }
 ```
+
+Many packets that answer one request:
+
+```c
+#include "packets_client.h"
+#include <stdio.h>
+
+void print_history(nalix_session_t *session)
+{
+    HistoryQuery query;
+    history_query_init(&query);
+    query.limit = 50;
+
+    nalix_stream_t *items;
+    if (history_query_stream(session, &query, 0, &items) != NALIX_OK) return;
+
+    HistoryItem item;
+    bool last = false;
+    while (!last && history_item_next(&item, items) == NALIX_OK) {
+        printf("%.*s\n", (int)item.text.length, (const char *)item.text.data);
+        last = item.is_end_of_stream;
+        history_item_free(&item);
+    }
+    nalix_stream_close(items);
+}
+```
+
+The session fills in the header, so flags and priority set in a packet are not sent.
 
 ## Server key
 

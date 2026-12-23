@@ -16,11 +16,11 @@ public sealed partial class LoginReply : PacketBase<LoginReply>, IPacketStaticOp
     /// <inheritdoc/>
     public static ushort StaticOpCode => 0x1002;
 
-    /// <summary>Whether the user is signed in now.</summary>
+    /// <summary>Whether the user is signed in now, or why not.</summary>
     [SerializeOrder(0)]
-    public bool Accepted { get; set; }
+    public LoginStatus Status { get; set; }
 
-    /// <summary>Identifies the user from now on.</summary>
+    /// <summary>Identifies the user from now on. Empty unless accepted.</summary>
     [SerializeOrder(1)]
     public Guid UserId { get; set; }
 }

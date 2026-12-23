@@ -86,7 +86,7 @@ internal static class Source
     {
         CSharpCompilation compilation = CSharpCompilation.Create(
             "Contracts",
-            [CSharpSyntaxTree.ParseText(Attributes + source)],
+            [CSharpSyntaxTree.ParseText(Attributes + source, new CSharpParseOptions(documentationMode: DocumentationMode.Parse))],
             s_framework,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         Assert.DoesNotContain(compilation.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);

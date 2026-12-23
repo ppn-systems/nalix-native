@@ -12,6 +12,35 @@ namespace NxProto.Tests.Infrastructure;
 /// </summary>
 public sealed class SymbolContractReaderTests
 {
+    [Fact]
+    public void Documentation_IsReadAsPlainText()
+    {
+        PacketContract packet = Assert.Single(Source.ReadProject("""
+            /// <summary>
+            /// First line, <c>code</c> &amp; <see cref="B.Text"/>.
+            /// <para>Next <paramref name="x"/> <see langword="null"/>.</para>
+            /// </summary>
+            [Packet] public sealed class A
+            {
+                /// <summary>The <see cref="List{T}"/> of it.</summary>
+                [SerializeOrder(0)] public Color Value;
+                /// <inheritdoc/>
+                [SerializeOrder(1)] public int Nothing;
+                /// <summary>Broken <b></summary>
+                [SerializeOrder(2)] public int Broken;
+            }
+            public class B { public int Text; }
+            /// <summary>Colors.</summary>
+            public enum Color { /// <summary>Like blood.</summary>
+                Red }
+            """));
+
+        Assert.Equal("First line, code & Text. Next x null.", packet.Summary);
+        Assert.Equal(["The List of it.", "", ""], packet.Members.Select(m => m.Summary));
+        Assert.Equal("Colors.", packet.Members[0].Type.Summary);
+        Assert.Equal("Like blood.", packet.Members[0].Type.Enumeration!.Values[0].Summary);
+    }
+
     [Theory]
     [InlineData("[SerializeOrder(1)] public int A; [SerializeOrder(0)] public int B;", "B A")]
     [InlineData("[SerializeOrder(5)] public int A; [SerializeHeader(9)] public int B; [SerializeHeader(1)] public int C;", "C B A")]

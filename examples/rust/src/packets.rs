@@ -178,13 +178,241 @@ impl PacketHeader {
     }
 }
 
+/// A GUID. Prints and parses like `01234567-89ab-cdef-0123-456789abcdef`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Guid([u8; 16]);
+
+impl Guid {
+    /// From the bytes in the order they are printed, which is also that of the crate `uuid`.
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes in the order they are printed.
+    pub const fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+
+    // .NET sends the first three groups in little-endian order.
+    fn from_wire([a, b, c, d, e, f, g, h, rest @ ..]: [u8; 16]) -> Self {
+        let [i, j, k, l, m, n, o, p] = rest;
+        Self([d, c, b, a, f, e, h, g, i, j, k, l, m, n, o, p])
+    }
+
+    fn to_wire(self) -> [u8; 16] {
+        Self::from_wire(self.0).0
+    }
+}
+
+impl core::fmt::Display for Guid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, byte) in self.0.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl core::fmt::Debug for Guid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(self, f)
+    }
+}
+
+/// A text is not a GUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuidParseError;
+
+impl core::fmt::Display for GuidParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the text is not a GUID")
+    }
+}
+
+impl core::error::Error for GuidParseError {}
+
+impl core::str::FromStr for Guid {
+    type Err = GuidParseError;
+
+    fn from_str(text: &str) -> Result<Self, GuidParseError> {
+        let text = text.as_bytes();
+        if text.len() != 36 {
+            return Err(GuidParseError);
+        }
+        let mut value = 0u128;
+        for (i, &letter) in text.iter().enumerate() {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                if letter != b'-' {
+                    return Err(GuidParseError);
+                }
+                continue;
+            }
+            let digit = char::from(letter).to_digit(16).ok_or(GuidParseError)?;
+            value = value << 4 | u128::from(digit);
+        }
+        Ok(Self(value.to_be_bytes()))
+    }
+}
+
+/// A moment as .NET counts it: in steps of 100 ns, with a mark that tells whether it is in UTC. Prints like
+/// `2026-07-01T09:30:00.0000000Z`. Converts from and to `SystemTime`, except on targets without an operating system.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct DateTime(u64);
+
+impl DateTime {
+    const TICKS: u64 = (1 << 62) - 1;
+    const MAX_TICKS: i128 = 3_155_378_975_999_999_999;
+    const UNIX_EPOCH_TICKS: i128 = 621_355_968_000_000_000;
+
+    /// From steps of 100 ns since 0001-01-01 in UTC.
+    pub const fn from_ticks(ticks: u64) -> Self {
+        Self(ticks & Self::TICKS | 1 << 62)
+    }
+
+    /// Steps of 100 ns since 0001-01-01.
+    pub const fn ticks(self) -> u64 {
+        self.0 & Self::TICKS
+    }
+
+    /// The DateTimeKind: 0 when the sender did not say, 1 for UTC, 2 for the local time of the sender.
+    pub const fn kind(self) -> u8 {
+        (self.0 >> 62) as u8
+    }
+
+    /// From milliseconds since 1970 in UTC. Limited to the years 1 to 9999.
+    pub fn from_unix_millis(millis: i64) -> Self {
+        Self::from_unix_ticks(i128::from(millis) * 10_000)
+    }
+
+    /// Milliseconds since 1970, negative before it.
+    pub fn unix_millis(self) -> i64 {
+        ((i128::from(self.ticks()) - Self::UNIX_EPOCH_TICKS).div_euclid(10_000)) as i64
+    }
+
+    fn from_unix_ticks(ticks: i128) -> Self {
+        Self::from_ticks((ticks + Self::UNIX_EPOCH_TICKS).clamp(0, Self::MAX_TICKS) as u64)
+    }
+
+    fn from_wire(bytes: [u8; 8]) -> Self {
+        Self(u64::from_le_bytes(bytes))
+    }
+
+    fn to_wire(self) -> [u8; 8] {
+        self.0.to_le_bytes()
+    }
+}
+
+impl core::fmt::Display for DateTime {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let seconds = self.ticks() / 10_000_000;
+        // Years that begin in March have their leap day at the end; 400 of them have 146097 days.
+        let days = seconds / 86_400 + 306;
+        let day = days % 146_097;
+        let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+        let day = day - (365 * year + year / 4 - year / 100);
+        let month = (5 * day + 2) / 153;
+        let day = day - (153 * month + 2) / 5 + 1;
+        let (month, next) = if month < 10 { (month + 3, 0) } else { (month - 9, 1) };
+        let year = year + days / 146_097 * 400 + next;
+        let (hour, minute, second) = (seconds / 3_600 % 24, seconds / 60 % 60, seconds % 60);
+        let fraction = self.ticks() % 10_000_000;
+        write!(f, "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{fraction:07}")?;
+        f.write_str(if self.kind() == 1 { "Z" } else { "" })
+    }
+}
+
+impl core::fmt::Debug for DateTime {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(self, f)
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+mod system_time {
+    extern crate std;
+
+    use super::DateTime;
+    use core::time::Duration;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    impl DateTime {
+        /// This moment in UTC.
+        pub fn now() -> Self {
+            SystemTime::now().into()
+        }
+
+        /// The moment as the system counts it. None when the system cannot count that far back.
+        pub fn system_time(self) -> Option<SystemTime> {
+            let ticks = i128::from(self.ticks()) - Self::UNIX_EPOCH_TICKS;
+            let distance = ticks.unsigned_abs() as u64;
+            let distance = Duration::new(distance / 10_000_000, (distance % 10_000_000) as u32 * 100);
+            if ticks < 0 { UNIX_EPOCH.checked_sub(distance) } else { UNIX_EPOCH.checked_add(distance) }
+        }
+    }
+
+    /// Leaves out what is shorter than 100 ns. Limited to the years 1 to 9999.
+    impl From<SystemTime> for DateTime {
+        fn from(time: SystemTime) -> Self {
+            let nanos = match time.duration_since(UNIX_EPOCH) {
+                Ok(after) => after.as_nanos() as i128,
+                Err(before) => -(before.duration().as_nanos() as i128),
+            };
+            Self::from_unix_ticks(nanos.div_euclid(100))
+        }
+    }
+}
+
+/// How an attempt to sign in ended.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LoginStatus(pub u8);
+
+impl LoginStatus {
+    /// The user is signed in now.
+    pub const ACCEPTED: Self = Self(0);
+    /// There is no such user, or the password is another one.
+    pub const WRONG_PASSWORD: Self = Self(1);
+    /// The user may not sign in any more.
+    pub const BANNED: Self = Self(2);
+}
+
+impl core::fmt::Debug for LoginStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::ACCEPTED => f.write_str("Accepted"),
+            Self::WRONG_PASSWORD => f.write_str("WrongPassword"),
+            Self::BANNED => f.write_str("Banned"),
+            #[allow(unreachable_patterns)]
+            Self(other) => write!(f, "LoginStatus({other})"),
+        }
+    }
+}
+
+/// A message, sent by a client and then pushed to every other one.
+///
 /// ChatMessage: at least 22 bytes, opcode 0x1003.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatMessage {
     pub header: PacketHeader,
+    /// Name of the user who wrote it.
     pub sender: String,
+    /// What the user wrote.
     pub text: String,
-    pub sent_at: i64,
+    /// When it was written, in UTC.
+    pub sent_at: DateTime,
+}
+
+impl Default for ChatMessage {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            sender: Default::default(),
+            text: Default::default(),
+            sent_at: Default::default(),
+        }
+    }
 }
 
 impl ChatMessage {
@@ -208,7 +436,7 @@ impl ChatMessage {
         w.put(&self.header.to_bytes())?;
         w.bytes(self.sender.as_bytes())?;
         w.bytes(self.text.as_bytes())?;
-        w.put(&self.sent_at.to_le_bytes())?;
+        w.put(&self.sent_at.to_wire())?;
         Ok(())
     }
 
@@ -217,20 +445,40 @@ impl ChatMessage {
             header: PacketHeader::from_bytes(r.take()?),
             sender: r.text()?,
             text: r.text()?,
-            sent_at: i64::from_le_bytes(r.take()?),
+            sent_at: DateTime::from_wire(r.take()?),
         })
     }
 }
 
+/// One message of the past.
+///
 /// HistoryItem: at least 27 bytes, opcode 0x1005.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistoryItem {
     pub header: PacketHeader,
+    /// Name of the user who wrote it.
     pub sender: String,
+    /// What the user wrote.
     pub text: String,
-    pub sent_at: i64,
+    /// When it was written, in UTC.
+    pub sent_at: DateTime,
+    /// Topics of the message.
     pub tags: Vec<String>,
+    /// Set by the host on the last item.
     pub is_end_of_stream: bool,
+}
+
+impl Default for HistoryItem {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            sender: Default::default(),
+            text: Default::default(),
+            sent_at: Default::default(),
+            tags: Default::default(),
+            is_end_of_stream: Default::default(),
+        }
+    }
 }
 
 impl HistoryItem {
@@ -254,7 +502,7 @@ impl HistoryItem {
         w.put(&self.header.to_bytes())?;
         w.bytes(self.sender.as_bytes())?;
         w.bytes(self.text.as_bytes())?;
-        w.put(&self.sent_at.to_le_bytes())?;
+        w.put(&self.sent_at.to_wire())?;
         w.sequence(&self.tags, |w, item| w.bytes(item.as_bytes()))?;
         w.put(&[self.is_end_of_stream as u8])?;
         Ok(())
@@ -265,19 +513,33 @@ impl HistoryItem {
             header: PacketHeader::from_bytes(r.take()?),
             sender: r.text()?,
             text: r.text()?,
-            sent_at: i64::from_le_bytes(r.take()?),
+            sent_at: DateTime::from_wire(r.take()?),
             tags: r.sequence(4, |r| r.text())?,
             is_end_of_stream: r.take::<1>()? != [0],
         })
     }
 }
 
+/// Asks for old messages. Answered by a stream of HistoryItem.
+///
 /// HistoryQuery: at least 11 bytes, opcode 0x1004.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HistoryQuery {
     pub header: PacketHeader,
+    /// Most messages to return.
     pub limit: i32,
-    pub before: Option<i64>,
+    /// Only messages older than this; null starts at the newest one.
+    pub before: Option<DateTime>,
+}
+
+impl Default for HistoryQuery {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            limit: Default::default(),
+            before: Default::default(),
+        }
+    }
 }
 
 impl HistoryQuery {
@@ -300,7 +562,7 @@ impl HistoryQuery {
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
         w.put(&self.header.to_bytes())?;
         w.put(&self.limit.to_le_bytes())?;
-        w.optional(&self.before, |w, value| w.put(&value.to_le_bytes()))?;
+        w.optional(&self.before, |w, value| w.put(&value.to_wire()))?;
         Ok(())
     }
 
@@ -308,17 +570,31 @@ impl HistoryQuery {
         Ok(Self {
             header: PacketHeader::from_bytes(r.take()?),
             limit: i32::from_le_bytes(r.take()?),
-            before: r.optional(|r| Ok(i64::from_le_bytes(r.take()?)))?,
+            before: r.optional(|r| Ok(DateTime::from_wire(r.take()?)))?,
         })
     }
 }
 
+/// Answers a LoginRequest.
+///
 /// LoginReply: 23 bytes, opcode 0x1002.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoginReply {
     pub header: PacketHeader,
-    pub accepted: bool,
-    pub user_id: [u8; 16],
+    /// Whether the user is signed in now, or why not.
+    pub status: LoginStatus,
+    /// Identifies the user from now on. Empty unless accepted.
+    pub user_id: Guid,
+}
+
+impl Default for LoginReply {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            status: Default::default(),
+            user_id: Default::default(),
+        }
+    }
 }
 
 impl LoginReply {
@@ -340,26 +616,40 @@ impl LoginReply {
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
         w.put(&self.header.to_bytes())?;
-        w.put(&[self.accepted as u8])?;
-        w.put(&self.user_id)?;
+        w.put(&self.status.0.to_le_bytes())?;
+        w.put(&self.user_id.to_wire())?;
         Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
             header: PacketHeader::from_bytes(r.take()?),
-            accepted: r.take::<1>()? != [0],
-            user_id: r.take()?,
+            status: LoginStatus(u8::from_le_bytes(r.take()?)),
+            user_id: Guid::from_wire(r.take()?),
         })
     }
 }
 
+/// Signs a user in. Answered by a LoginReply.
+///
 /// LoginRequest: at least 14 bytes, opcode 0x1001.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoginRequest {
     pub header: PacketHeader,
+    /// Name of the user.
     pub user: String,
+    /// Secret of the user.
     pub password: String,
+}
+
+impl Default for LoginRequest {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            user: Default::default(),
+            password: Default::default(),
+        }
+    }
 }
 
 impl LoginRequest {
@@ -395,13 +685,29 @@ impl LoginRequest {
     }
 }
 
+/// A packet of fixed size, as a microcontroller would send it.
+///
 /// SensorReading: 16 bytes, opcode 0x1006.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SensorReading {
     pub header: PacketHeader,
+    /// Identifies the device.
     pub device_id: u32,
+    /// Degrees Celsius.
     pub temperature: f32,
+    /// Voltage of the battery.
     pub battery_millivolts: u16,
+}
+
+impl Default for SensorReading {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            device_id: Default::default(),
+            temperature: Default::default(),
+            battery_millivolts: Default::default(),
+        }
+    }
 }
 
 impl SensorReading {

@@ -1,35 +1,35 @@
+use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
+use crate::abstractions::networking::message::FromPacket;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::transport::internal::core::Core;
 use crate::sdk::transport::internal::packet_routes::{call_filter, Route};
-
-/// Turns a received packet into what the caller asked for.
-pub(super) type Decoder<T> = fn(Packet) -> Result<T>;
 
 /// Pushed packets, queued until they are read. Read it from your own thread or game loop where a callback on the
 /// session's thread is unhandy. It ends when the connection does; subscribe again after a reconnect.
 /// Counterpart of ChannelExtensions.SubscribeChannel.
 pub struct PacketChannel<T = Packet> {
     route: Route,
-    decode: Decoder<T>,
+    messages: PhantomData<fn() -> T>,
 }
 
-impl<T> PacketChannel<T> {
+impl<T: FromPacket> PacketChannel<T> {
     /// The next packet. Fails with DEADLINE_EXCEEDED after `timeout`, and with the reason once the connection ended.
     pub fn receive(&self, timeout: Option<Duration>) -> Result<T> {
-        self.route.receive(timeout.and_then(|t| Instant::now().checked_add(t))).and_then(self.decode)
+        self.route.receive(timeout.and_then(|t| Instant::now().checked_add(t))).and_then(T::from_packet)
     }
 
     /// The next packet if one is waiting. Never blocks.
     pub fn try_receive(&self) -> Result<Option<T>> {
-        self.route.try_receive()?.map(self.decode).transpose()
+        self.route.try_receive()?.map(T::from_packet).transpose()
     }
 }
 
-pub fn channel<T>(core: &Core, opcode: u16, capacity: Option<usize>, decode: Decoder<T>) -> PacketChannel<T> {
-    PacketChannel { route: core.routes.watch(capacity, move |p| p.opcode() == opcode), decode }
+pub fn channel<T>(core: &Core, opcode: Option<u16>, capacity: Option<usize>) -> PacketChannel<T> {
+    let accepts = move |p: &Packet| opcode.is_none_or(|o| o == p.opcode());
+    PacketChannel { route: core.routes.watch(capacity, accepts), messages: PhantomData }
 }
 
 /// Waits for a pushed packet. Counterpart of ControlExtensions.AwaitPacketAsync.

@@ -23,7 +23,7 @@ fn connected(options: SessionOptions) -> Session {
 }
 
 fn echo(session: &Session, payload: &[u8]) {
-    let reply = session.request(&Packet::new(ECHO, payload), &RequestOptions::default()).unwrap();
+    let reply = session.request::<Packet>(&Packet::new(ECHO, payload)).unwrap();
     assert!(reply.payload == payload, "echo of {} bytes differs", payload.len());
 }
 
@@ -309,14 +309,14 @@ fn rejections_carry_the_hints_and_retry_only_when_asked() {
     let host = Host::start();
     let session = connected(host.options());
     let request = Packet::new(BUSY_ONCE, b"x");
-    let error = session.request(&request, &RequestOptions::default()).unwrap_err();
+    let error = session.request::<Packet>(&request).unwrap_err();
     assert_eq!(error.code, StatusCode::ResourceExhausted);
     let d = &error.details;
     assert_eq!((d.reason, d.retry_after_ms, d.credit, d.transient), (ProtocolReason::RATE_LIMITED, 30, 4, true));
 
     let started = Instant::now();
     let options = RequestOptions { retry_count: 1, retry_on_rejection: true, ..Default::default() };
-    assert_eq!(session.request(&request, &options).unwrap().payload, b"x");
+    assert_eq!(session.request_with::<Packet>(&request, &options).unwrap().payload, b"x");
     assert!(started.elapsed() >= ms(30));
 }
 
@@ -326,11 +326,11 @@ fn timeouts_are_retried_within_the_deadline() {
     let session = connected(host.options());
     let options = RequestOptions { timeout: Some(ms(20)), retry_count: 2, ..Default::default() };
     let request = Packet::new(SILENT, b"");
-    assert_eq!(session.request(&request, &options).unwrap_err().code, StatusCode::DeadlineExceeded);
+    assert_eq!(session.request_with::<Packet>(&request, &options).unwrap_err().code, StatusCode::DeadlineExceeded);
     until("three attempts", || host.count(SILENT) == 3);
     let started = Instant::now();
     let options = RequestOptions { retry_count: 1000, deadline: Some(ms(100)), ..options };
-    assert!(session.request(&request, &options).is_err());
+    assert!(session.request_with::<Packet>(&request, &options).is_err());
     assert!(started.elapsed() < ms(1000));
 }
 
@@ -339,7 +339,7 @@ fn pushes_replays_and_corrupt_frames() {
     let host = Host::start();
     let session = connected(host.options());
     let pushes = events(|tx| {
-        session.on(PUSH, move |p| {
+        session.on_opcode(PUSH, move |p| {
             let _ = tx.send(p.payload[0]);
         })
     });
@@ -349,13 +349,13 @@ fn pushes_replays_and_corrupt_frames() {
         })
     });
 
-    session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
     assert_eq!((0..3).map(|_| pushes.recv_timeout(WAIT).unwrap()).collect::<Vec<_>>(), [0, 1, 2]);
 
-    session.request(&Packet::new(REPLAY, b"once"), &RequestOptions::default()).unwrap();
+    session.request::<Packet>(&Packet::new(REPLAY, b"once")).unwrap();
     assert_eq!(errors.recv_timeout(WAIT).unwrap().details.reason, ProtocolReason::REPLAY_DETECTED);
 
-    let error = session.request(&Packet::new(CORRUPT, b"?"), &RequestOptions::default()).unwrap_err();
+    let error = session.request::<Packet>(&Packet::new(CORRUPT, b"?")).unwrap_err();
     assert_eq!(error.code, StatusCode::Unauthenticated);
     echo(&session, b"still alive");
 }
@@ -366,7 +366,7 @@ fn a_callback_may_make_requests() {
     let session = connected(host.options());
     let inner = session.clone();
     let done = events(|tx| {
-        session.on(PUSH, move |_| {
+        session.on_opcode(PUSH, move |_| {
             echo(&inner, b"from a callback");
             let _ = tx.send(());
         })
@@ -386,7 +386,7 @@ fn a_dropped_subscription_and_a_panicking_callback_do_no_harm() {
         counter.fetch_add(1, Ordering::SeqCst);
     }));
     let pushes = events(|tx| {
-        session.on(PUSH, move |_| {
+        session.on_opcode(PUSH, move |_| {
             let _ = tx.send(());
         })
     });
@@ -399,7 +399,7 @@ fn a_dropped_subscription_and_a_panicking_callback_do_no_harm() {
 fn a_lost_connection_fails_requests_and_disconnect_cancels_them() {
     let host = Host::start();
     let session = connected(host.options());
-    let error = session.request(&Packet::new(HANG_UP, b""), &RequestOptions::default()).unwrap_err();
+    let error = session.request::<Packet>(&Packet::new(HANG_UP, b"")).unwrap_err();
     assert_eq!(error.code, StatusCode::Unavailable);
     assert_eq!(session.connectivity(), ConnectivityState::TransientFailure);
     assert_eq!(session.send(&Packet::new(ECHO, b"")).unwrap_err().code, StatusCode::Unavailable);
@@ -407,7 +407,7 @@ fn a_lost_connection_fails_requests_and_disconnect_cancels_them() {
     session.connect_with_resume().unwrap();
     let waiting = {
         let session = session.clone();
-        thread::spawn(move || session.request(&Packet::new(SILENT, b""), &RequestOptions::default()))
+        thread::spawn(move || session.request::<Packet>(&Packet::new(SILENT, b"")))
     };
     until("the request to arrive", || host.count(SILENT) == 1);
     let started = Instant::now();
@@ -461,8 +461,7 @@ fn order_is_empty(session: &Session) -> bool {
 
 fn echo_after_recovery(session: &Session) {
     until("the session to recover", || {
-        session.wait_until_ready(Some(WAIT)).is_ok()
-            && session.request(&Packet::new(ECHO, b"back"), &RequestOptions::default()).is_ok()
+        session.wait_until_ready(Some(WAIT)).is_ok() && session.request::<Packet>(&Packet::new(ECHO, b"back")).is_ok()
     });
 }
 
@@ -520,7 +519,7 @@ fn keep_alive_drops_a_silent_connection() {
     thread::sleep(ms(100));
     assert!(session.is_connected());
     host.behaviour.lock().unwrap().ignore_pings = true;
-    let error = session.request(&Packet::new(SILENT, b""), &RequestOptions::default()).unwrap_err();
+    let error = session.request::<Packet>(&Packet::new(SILENT, b"")).unwrap_err();
     assert_eq!(error.details.reason, ProtocolReason::KEEPALIVE_FAILED);
 }
 

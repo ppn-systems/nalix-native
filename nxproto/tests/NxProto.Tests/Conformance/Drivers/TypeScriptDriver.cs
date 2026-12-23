@@ -21,9 +21,14 @@ internal static class TypeScriptDriver
         const items = <T>(all: Iterable<T>, print: (item: T) => string): string => '[' + [...all].map((v) => print(v) + ',').join('') + ']';
         const float = (v: number): string => String(new Uint32Array(new Float32Array([v]).buffer)[0]);
         const double = (v: number): string => String(new BigUint64Array(new Float64Array([v]).buffer)[0]);
-        const moment = (v: Uint8Array): string => {
-          const view = new DataView(v.buffer, v.byteOffset);
-          return `${view.getBigInt64(0, true)}@${view.getInt16(8, true)}`;
+        const moment = (v: Date): string => {
+          const { ticks, kind } = v as packets.DateTime;
+          assert.equal(new Date(v).getTime(), packets.DateTime.from(new Date(v)).getTime());
+          return String(BigInt.asIntN(64, (BigInt(kind) << 62n) | ticks));
+        };
+        const zoned = (v: Date): string => {
+          const { ticks, offsetMinutes } = v as packets.DateTimeOffset;
+          return `${ticks}@${offsetMinutes}`;
         };
 
         {{string.Concat(PacketSchema.TypesIn(packets).OfType<WireType.Composite>()
@@ -69,7 +74,10 @@ internal static class TypeScriptDriver
         WireType.Scalar { Kind: ScalarKind.Double } => $"double({v})",
         WireType.Scalar { Kind: ScalarKind.Int128 or ScalarKind.UInt128 } => $"hex({v})",
         WireType.Scalar => $"String({v})",
-        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } => $"moment({v})",
+        WireType.Enumeration enumeration => Print(enumeration.Number, v),
+        WireType.Opaque { Kind: OpaqueKind.DateTime } => $"moment({v})",
+        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } => $"zoned({v})",
+        WireType.Opaque { Kind: OpaqueKind.Guid } => v,
         WireType.Opaque => $"hex({v})",
         WireType.Text => $"('x' + hex(Buffer.from({v})))",
         WireType.Binary => $"items({v}, String)",

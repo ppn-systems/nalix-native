@@ -22,6 +22,7 @@ nxproto() {
 examples="$root/examples"
 nxproto "$examples/contracts/Chat.Contracts.csproj" --c "$examples/c" --rust "$examples/rust" --ts "$examples/ts"
 
-nxproto "$root/tests/Nalix.InteropHost/Nalix.InteropHost.csproj" --rust "$work/rust" --ts "$work/ts"
+nxproto "$root/tests/Nalix.InteropHost/Nalix.InteropHost.csproj" --c "$work/c" --rust "$work/rust" --ts "$work/ts"
+cp "$work"/c/include/* "$work"/c/src/* "$root/clients/native/tests/c/packets/"
 cp "$work"/rust/src/* "$root/clients/native/tests/packets/"
 cp "$work"/ts/src/* "$root/clients/ts/tests/packets/"

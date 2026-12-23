@@ -4,3 +4,5 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+# For packets_client.rs. The packets themselves need nothing.
+nalix-native = { path = "../../clients/native", default-features = false }

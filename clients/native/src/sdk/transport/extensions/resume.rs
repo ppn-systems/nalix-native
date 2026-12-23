@@ -25,7 +25,7 @@ pub fn resume(core: &Core) -> Result<ProtocolReason> {
 
     let proof = request_proof(&secret, token, current_window());
     let request = ResumeMessage { session_token: token, reason: ProtocolReason::NONE, proof };
-    let packet = core.stamp(&request.to_packet(ResumeStage::Request));
+    let packet = core.stamp(request.to_packet(ResumeStage::Request));
     let is_response = |p: &_| ResumeMessage::is_stage(p, ResumeStage::Response);
 
     let answer =

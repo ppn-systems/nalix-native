@@ -9,6 +9,8 @@ on:
       - 'examples/**'
       - 'tests/Nalix.InteropHost/**'
       - 'clients/*/tests/packets/**'
+      - 'clients/native/tests/c/packets/**'
+      - 'clients/native/include/**'
       - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   pull_request:
@@ -19,6 +21,8 @@ on:
       - 'examples/**'
       - 'tests/Nalix.InteropHost/**'
       - 'clients/*/tests/packets/**'
+      - 'clients/native/tests/c/packets/**'
+      - 'clients/native/include/**'
       - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   workflow_dispatch:

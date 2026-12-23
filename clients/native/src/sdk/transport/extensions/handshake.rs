@@ -107,7 +107,7 @@ impl<'a> ClientHandshake<'a> {
         let challenge = ProofOfWorkChallenge::from_packet(&reply)?;
         let solution = proof_of_work::solve(&challenge, self.deadline)?;
         // There is no reply; the next SESSION_INIT follows at once.
-        self.core.transmit(&self.core.stamp(&challenge.to_proof_packet(solution)), Some(false), |_| {})
+        self.core.transmit(&self.core.stamp(challenge.to_proof_packet(solution)), Some(false), |_| {})
     }
 
     fn init_packet(&self) -> Packet {
@@ -166,7 +166,7 @@ impl<'a> ClientHandshake<'a> {
         if left < Duration::from_millis(1) {
             return Err(NalixError::new(StatusCode::DeadlineExceeded, "The handshake timed out"));
         }
-        self.core.exchange(&self.core.stamp(&packet), Exchange::plaintext(left, predicate))
+        self.core.exchange(&self.core.stamp(packet), Exchange::plaintext(left, predicate))
     }
 }
 

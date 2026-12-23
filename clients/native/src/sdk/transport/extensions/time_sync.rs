@@ -21,7 +21,7 @@ fn exchange(
 ) -> Result<(TimeSync, Duration, f64)> {
     let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
     let message = TimeSync { control_type: kind, unix_ms: unix_ms as i64, mono_ticks: (unix_ms * 1000.0) as i64 };
-    let packet = core.stamp(&message.to_packet());
+    let packet = core.stamp(message.to_packet());
     let sequence_id = packet.header.sequence_id;
     let matches = move |p: &_| TimeSync::is_type(p, reply) && p.header.sequence_id == sequence_id;
 

@@ -36,9 +36,19 @@ internal static class RustDriver
                 print!("]");
             }
 
-            fn moment(data: &[u8; 16]) {
-                let ticks = i64::from_le_bytes(data[..8].try_into().unwrap());
-                print!("{ticks}@{}", i16::from_le_bytes([data[8], data[9]]));
+            // As .NET holds it: its kind in the upper two bits. Also checks what the system makes of it.
+            fn moment(v: &DateTime) -> i64 {
+                let again = DateTime::from(v.system_time().unwrap());
+                assert_eq!(again, DateTime::from_ticks(v.ticks()));
+                assert_eq!(DateTime::from_unix_millis(v.unix_millis()).ticks(), v.ticks() / 10_000 * 10_000);
+                (v.ticks() | u64::from(v.kind()) << 62) as i64
+            }
+
+            fn guid(v: &Guid) {
+                let text = v.to_string();
+                assert_eq!(text.parse(), Ok(*v));
+                assert_eq!(text.to_uppercase().parse(), Ok(*v));
+                print!("{text}");
             }
 
             {{structures}}{{string.Join("\n", packets.Select(PrintPacket))}}
@@ -92,7 +102,11 @@ internal static class RustDriver
         WireType.Scalar { Kind: ScalarKind.Single or ScalarKind.Double } => $"print!(\"{{}}\", ({v}).to_bits())",
         WireType.Scalar { Kind: ScalarKind.Int128 or ScalarKind.UInt128 } => $"hex(&({v}).to_le_bytes())",
         WireType.Scalar => $"print!(\"{{}}\", {v})",
-        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } => $"moment({v})",
+        WireType.Enumeration enumeration => Print(enumeration.Number, $"({v}).0"),
+        WireType.Opaque { Kind: OpaqueKind.DateTime } => $"print!(\"{{}}\", moment({v}))",
+        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } =>
+            $"{{ let v = {v}; moment(&v.date_time); print!(\"{{}}@{{}}\", v.date_time.ticks(), v.offset_minutes) }}",
+        WireType.Opaque { Kind: OpaqueKind.Guid } => $"guid({v})",
         WireType.Opaque => $"hex({v})",
         WireType.Text => $"{{ print!(\"x\"); hex(({v}).as_bytes()) }}",
         WireType.Binary => $"items({v}, |b| print!(\"{{b}}\"))",

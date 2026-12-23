@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Globalization;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 
@@ -43,12 +44,27 @@ internal static class CHeaderTemplate
             #include <string.h>
 
             """);
+        if (CTypeMapper.UsesDateTime(types))
+        {
+            _ = code.AppendLine("""
+                /** Steps of 100 ns since 0001-01-01 in the lower 62 bits; bit 62 is set for UTC. Use date_time_from_unix_ms and date_time_to_unix_ms. */
+                typedef int64_t DateTime;
+                """);
+        }
         foreach (WireType.Opaque opaque in types.OfType<WireType.Opaque>())
         {
             string name = CTypeMapper.Of(opaque).Name;
-            _ = code.AppendLine(opaque.Kind == OpaqueKind.DateTimeOffset
-                ? $"// date_time holds UTC ticks (100 ns since 0001-01-01).\ntypedef struct {{ int64_t date_time; int16_t offset_minutes; }} {name};"
-                : $"typedef struct {{ uint8_t data[{opaque.MinimumSize}]; }} {name};");
+            string? line = opaque.Kind switch
+            {
+                OpaqueKind.DateTime => null, // below, as others use it, too
+                OpaqueKind.DateTimeOffset => $"/** A moment in UTC and how far the clock that showed it was ahead. */\ntypedef struct {{ DateTime date_time; int16_t offset_minutes; }} {name};",
+                OpaqueKind.Guid => $"/** The bytes as .NET holds them. Use guid_parse and guid_format. */\ntypedef struct {{ uint8_t data[{opaque.MinimumSize}]; }} {name};",
+                _ => $"typedef struct {{ uint8_t data[{opaque.MinimumSize}]; }} {name};"
+            };
+            if (line is not null)
+            {
+                _ = code.AppendLine(line);
+            }
         }
         if (types.Any(t => t is WireType.Opaque))
         {
@@ -83,6 +99,11 @@ internal static class CHeaderTemplate
             } PacketHeader;
 
             """);
+
+        foreach (WireType.Enumeration enumeration in types.OfType<WireType.Enumeration>())
+        {
+            WriteEnumeration(code, enumeration);
+        }
 
         WireType[] composed = [.. types.Where(t => t is WireType.Prefixed or WireType.Nullable or WireType.Composite)
             .DistinctBy(t => CTypeMapper.Of(t).Name)];
@@ -123,12 +144,89 @@ internal static class CHeaderTemplate
         _ = code.AppendLine("""
             // Structs have the natural layout of the platform, not the one on the wire: always go through these functions.
             // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
+            // *_size returns the number of bytes that *_encode needs, or 0 when a value is invalid.
             // *_decode overwrites the packet and returns the number of bytes read, or 0 when the data is incomplete
             // or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one.
             size_t packet_header_encode(const PacketHeader* header, uint8_t* buf, size_t buf_size);
             size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf_size);
 
             """);
+        WriteHelpers(code, types);
+    }
+
+    private static void WriteHelpers(CodeBuilder code, IReadOnlyList<WireType> types)
+    {
+        if (types.Any(t => t is WireType.Text))
+        {
+            _ = code.AppendLine("""
+                /** Text for a packet to send. It uses the given string, which has to stay: never release it with *_free. */
+                Text text_of(const char* value);
+
+                """);
+        }
+        if (types.Any(t => t is WireType.Opaque { Kind: OpaqueKind.Guid }))
+        {
+            _ = code.AppendLine("""
+                /** Reads a text like 01234567-89ab-cdef-0123-456789abcdef. Returns false when it is none. */
+                bool guid_parse(const char* text, Guid* value);
+                /** Writes the 36 characters and a terminating zero. */
+                void guid_format(Guid value, char text[37]);
+
+                """);
+        }
+        if (CTypeMapper.UsesDateTime(types))
+        {
+            _ = code.AppendLine("""
+                /** Returns the moment in UTC for milliseconds since 1970. */
+                DateTime date_time_from_unix_ms(int64_t milliseconds);
+                /** Returns milliseconds since 1970, negative before it. */
+                int64_t date_time_to_unix_ms(DateTime value);
+
+                """);
+        }
+    }
+
+    // The type is the number that travels: how large an enum is depends on the compiler. Constants of an enum are ints.
+    private static void WriteEnumeration(CodeBuilder code, WireType.Enumeration enumeration)
+    {
+        WriteSummary(code, enumeration.Summary, "");
+        _ = code.AppendLine($"typedef {CTypeMapper.Of(enumeration.Number).Name} {enumeration.Name};");
+        bool areInts = enumeration.Values.All(v => v.Value >= int.MinValue && v.Value <= int.MaxValue);
+        if (areInts)
+        {
+            _ = code.AppendLine("enum {");
+        }
+        for (int i = 0; i < enumeration.Values.Count; i++)
+        {
+            WireEnumValue value = enumeration.Values[i];
+            string name = CNaming.Constant(enumeration, value);
+            WriteSummary(code, value.Summary, areInts ? "    " : "");
+            _ = code.AppendLine(areInts
+                ? $"    {name} = {Literal(value.Value)}{(i < enumeration.Values.Count - 1 ? "," : "")}"
+                : $"#define {name} (({enumeration.Name}){Literal(value.Value)})");
+        }
+        _ = code.AppendLine(areInts ? "};\n" : "");
+    }
+
+    // A literal has no sign, and the smallest number of a type has no positive counterpart.
+    private static string Literal(Int128 value)
+    {
+        if (value == int.MinValue || value == long.MinValue)
+        {
+            return $"({Literal(value + 1)} - 1)";
+        }
+        string suffix = value >= int.MinValue && value <= int.MaxValue ? "" : value > long.MaxValue ? "ULL" : "LL";
+        return value.ToString(CultureInfo.InvariantCulture) + suffix;
+    }
+
+    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    {
+        if (summary.Length > 0)
+        {
+            // Compilers warn about the start of a comment inside another one.
+            string text = summary.Replace("*/", "* /", StringComparison.Ordinal).Replace("/*", "/ *", StringComparison.Ordinal);
+            _ = code.AppendLine($"{indent}/** {text} */");
+        }
     }
 
     private static void WriteComposedType(CodeBuilder code, WireType type)
@@ -154,18 +252,20 @@ internal static class CHeaderTemplate
                 _ = code.AppendLine($"typedef struct {{ bool has_value; {CTypeMapper.Of(nullable.Value).Name} value; }} {name};");
                 break;
             case WireType.Composite composite:
-                WriteStruct(code, composite.Name, composite.Fields);
+                WriteStruct(code, composite.Name, composite.Fields, composite.Summary);
                 break;
             default:
                 throw new NotSupportedException($"C has no mapping for '{type}'.");
         }
     }
 
-    private static void WriteStruct(CodeBuilder code, string name, IEnumerable<WireField> fields)
+    private static void WriteStruct(CodeBuilder code, string name, IEnumerable<WireField> fields, string summary)
     {
+        WriteSummary(code, summary, "");
         _ = code.AppendLine("typedef struct {");
         foreach (WireField field in fields.Where(f => !f.IsPadding))
         {
+            WriteSummary(code, field.Summary, "    ");
             _ = code.AppendLine($"    {CTypeMapper.Of(field.Type).Name} {CNaming.Field(field.Name)};");
         }
         _ = code.AppendLine($"}} {name};");
@@ -181,10 +281,11 @@ internal static class CHeaderTemplate
             .AppendLine($"#define {macro}_OPCODE 0x{packet.Opcode:X4}U")
             .AppendLine($"#define {macro}_MIN_SIZE {packet.MinimumSize}")
             .AppendLine();
-        WriteStruct(code, name, packet.Fields);
+        WriteStruct(code, name, packet.Fields, packet.Summary);
         _ = code.AppendLine()
             .AppendLine($$"""
             void {{function}}_init({{name}}* pkt);
+            size_t {{function}}_size(const {{name}}* pkt);
             size_t {{function}}_encode(const {{name}}* pkt, uint8_t* buf, size_t buf_size);
             size_t {{function}}_decode({{name}}* pkt, const uint8_t* buf, size_t buf_size);
             bool {{function}}_equals(const {{name}}* a, const {{name}}* b);

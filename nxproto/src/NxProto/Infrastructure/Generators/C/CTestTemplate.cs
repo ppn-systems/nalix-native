@@ -80,6 +80,7 @@ internal static class CTestTemplate
                 static uint8_t buf[{{size}} + {{room}}];
                 static uint8_t scratch[sizeof(buf)];
                 size_t written = {{function}}_encode(&pkt, buf, sizeof(buf));
+                assert(written == {{function}}_size(&pkt));
                 assert(written {{(packet.IsVariable ? ">=" : "==")}} {{size}});
 
                 {{name}} parsed;
@@ -131,6 +132,12 @@ internal static class CTestTemplate
                     lines.AddRange(Sample(field.Type, $"{target}.{CNaming.Field(field.Name)}", fill, ref arrays));
                 }
                 return lines;
+            case WireType.Enumeration enumeration:
+                return [$"{target} = {CNaming.Constant(enumeration, enumeration.Values[^1])};"];
+            case WireType.Opaque { Kind: OpaqueKind.DateTime }:
+                return [$"{target} = date_time_from_unix_ms(1700000000000 + {fill});"];
+            case WireType.Opaque { Kind: OpaqueKind.Guid }:
+                return [$"assert(guid_parse(\"01234567-89ab-cdef-0123-456789ABCD{fill[^2..]}\", &{target}));"];
             case WireType.Scalar { Kind: ScalarKind.Bool }:
                 return [$"{target} = 1;"];
             case WireType.Opaque { Kind: OpaqueKind.DateTimeOffset }:

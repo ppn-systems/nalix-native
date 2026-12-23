@@ -10,7 +10,7 @@ fn chat_message_round_trip() {
         header: PacketHeader { opcode: ChatMessage::OPCODE, sequence_id: 0x1234, ..Default::default() },
         sender: ['h', '\u{e9}'].iter().collect(),
         text: ['h', '\u{e9}'].iter().collect(),
-        sent_at: i64::MAX - 4,
+        sent_at: DateTime::from_ticks(638000000000000004),
     };
 
     let mut buf = vec![0u8; ChatMessage::MIN_SIZE + 65536];
@@ -31,7 +31,7 @@ fn history_item_round_trip() {
         header: PacketHeader { opcode: HistoryItem::OPCODE, sequence_id: 0x1234, ..Default::default() },
         sender: ['h', '\u{e9}'].iter().collect(),
         text: ['h', '\u{e9}'].iter().collect(),
-        sent_at: i64::MAX - 4,
+        sent_at: DateTime::from_ticks(638000000000000004),
         tags: [['h', '\u{e9}'].iter().collect(), ['h', '\u{e9}'].iter().collect()].to_vec(),
         is_end_of_stream: true,
     };
@@ -53,7 +53,7 @@ fn history_query_round_trip() {
     let pkt = HistoryQuery {
         header: PacketHeader { opcode: HistoryQuery::OPCODE, sequence_id: 0x1234, ..Default::default() },
         limit: i32::MAX - 2,
-        before: Some(i64::MAX - 3),
+        before: Some(DateTime::from_ticks(638000000000000003)),
     };
 
     let mut buf = vec![0u8; HistoryQuery::MIN_SIZE + 65536];
@@ -72,8 +72,8 @@ fn history_query_round_trip() {
 fn login_reply_round_trip() {
     let pkt = LoginReply {
         header: PacketHeader { opcode: LoginReply::OPCODE, sequence_id: 0x1234, ..Default::default() },
-        accepted: true,
-        user_id: [0x03; 16],
+        status: LoginStatus::BANNED,
+        user_id: Guid::from_bytes([0x03; 16]),
     };
 
     let mut buf = vec![0u8; LoginReply::MIN_SIZE];

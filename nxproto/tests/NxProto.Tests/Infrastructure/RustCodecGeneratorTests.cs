@@ -14,7 +14,7 @@ public sealed class RustCodecGeneratorTests
 
     [Fact]
     public void Generate_ProducesModuleAndTests() => Assert.Equal(
-        ["src/packets.rs", "src/packets_tests.rs"],
+        ["src/packets.rs", "src/packets_client.rs", "src/packets_tests.rs"],
         _generator.Generate([Packets.Create("Sample", 1)]).Select(f => f.Path));
 
     [Fact]
@@ -29,13 +29,33 @@ public sealed class RustCodecGeneratorTests
     }
 
     [Fact]
+    public void TheClient_LearnsWhichPacketsEndAStream()
+    {
+        string module = Packets.Generate(_generator, "src/packets_client.rs",
+            Packets.Create("Query", 1),
+            Packets.Create("Item", 2, ("IsEndOfStream", new WireType.Scalar(ScalarKind.Bool))));
+
+        Assert.EndsWith("nalix::packet_messages! {\n    Query,\n    ; stream:\n    Item,\n}\n", module, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Enums_AreNumbersWithNames()
+    {
+        string module = Packets.Generate(_generator, "src/packets.rs",
+            Packets.Create("Probe", 1, ("Color", Packets.Enumeration("Color", "None", "DarkRed"))));
+
+        Assert.Contains("pub struct Color(pub u16);", module, StringComparison.Ordinal);
+        Assert.Contains("    pub const DARK_RED: Self = Self(1);", module, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Alloc_IsNeededOnlyForCollections()
     {
         string flat = Packets.Generate(_generator, "src/packets.rs", Packets.Create("Flat", 1, ("Value", Packets.Int32)));
         string lists = Packets.Generate(_generator, "src/packets.rs", Packets.Create("Lists", 1, ("Tags", new WireType.Sequence(new WireType.Text()))));
 
         Assert.DoesNotContain("alloc", flat, StringComparison.Ordinal);
-        Assert.Contains("#[derive(Debug, Clone, Copy, Default, PartialEq)]", flat, StringComparison.Ordinal);
+        Assert.Contains("#[derive(Debug, Clone, Copy, PartialEq)]", flat, StringComparison.Ordinal);
         Assert.Contains("extern crate alloc;", lists, StringComparison.Ordinal);
         Assert.Contains("    pub tags: Vec<String>,", lists, StringComparison.Ordinal);
     }

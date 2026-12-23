@@ -1,6 +1,5 @@
 mod extensions;
 mod internal;
-mod messages;
 mod session;
 mod session_state;
 

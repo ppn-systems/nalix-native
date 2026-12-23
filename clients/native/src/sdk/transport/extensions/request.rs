@@ -12,7 +12,7 @@ pub type Matcher = Arc<dyn Fn(&Packet) -> bool + Send + Sync>;
 
 /// Sends a request and waits for its reply, retrying as `options` allow. All attempts share one sequence id, so a late
 /// reply to an earlier one still completes the request. Matches RequestExtensions.RequestAsync.
-pub fn request(core: &Core, packet: &Packet, options: &RequestOptions, matches: Option<Matcher>) -> Result<Packet> {
+pub fn request(core: &Core, packet: Packet, options: &RequestOptions, matches: Option<Matcher>) -> Result<Packet> {
     let budget = RequestBudget::new(options, core.options.request_timeout);
     core.wait_until_ready(Some(budget.attempt_timeout()))?;
 

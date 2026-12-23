@@ -14,11 +14,12 @@ static void test_chat_message(void)
     pkt.header.sequence_id = 0x1234;
     static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = a0;
     static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = a1;
-    memset(&pkt.sent_at, 0x04, sizeof(pkt.sent_at));
+    pkt.sent_at = date_time_from_unix_ms(1700000000000 + 0x04);
 
     static uint8_t buf[CHAT_MESSAGE_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = chat_message_encode(&pkt, buf, sizeof(buf));
+    assert(written == chat_message_size(&pkt));
     assert(written >= CHAT_MESSAGE_MIN_SIZE);
 
     ChatMessage parsed;
@@ -39,7 +40,7 @@ static void test_history_item(void)
     pkt.header.sequence_id = 0x1234;
     static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.sender.length = 3; pkt.sender.data = a0;
     static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = a1;
-    memset(&pkt.sent_at, 0x04, sizeof(pkt.sent_at));
+    pkt.sent_at = date_time_from_unix_ms(1700000000000 + 0x04);
     static Text a3[2]; pkt.tags.count = 2; pkt.tags.data = a3;
     static uint8_t a4[] = { 'h', 0xC3, 0xA9 }; a3[0].length = 3; a3[0].data = a4;
     pkt.is_end_of_stream = 1;
@@ -47,6 +48,7 @@ static void test_history_item(void)
     static uint8_t buf[HISTORY_ITEM_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_item_encode(&pkt, buf, sizeof(buf));
+    assert(written == history_item_size(&pkt));
     assert(written >= HISTORY_ITEM_MIN_SIZE);
 
     HistoryItem parsed;
@@ -67,11 +69,12 @@ static void test_history_query(void)
     pkt.header.sequence_id = 0x1234;
     memset(&pkt.limit, 0x02, sizeof(pkt.limit));
     pkt.before.has_value = true;
-    memset(&pkt.before.value, 0x03, sizeof(pkt.before.value));
+    pkt.before.value = date_time_from_unix_ms(1700000000000 + 0x03);
 
     static uint8_t buf[HISTORY_QUERY_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_query_encode(&pkt, buf, sizeof(buf));
+    assert(written == history_query_size(&pkt));
     assert(written >= HISTORY_QUERY_MIN_SIZE);
 
     HistoryQuery parsed;
@@ -89,12 +92,13 @@ static void test_login_reply(void)
     LoginReply pkt;
     login_reply_init(&pkt);
     pkt.header.sequence_id = 0x1234;
-    pkt.accepted = 1;
-    memset(&pkt.user_id, 0x03, sizeof(pkt.user_id));
+    pkt.status = LOGIN_STATUS_BANNED;
+    assert(guid_parse("01234567-89ab-cdef-0123-456789ABCD03", &pkt.user_id));
 
     static uint8_t buf[LOGIN_REPLY_MIN_SIZE + 0];
     static uint8_t scratch[sizeof(buf)];
     size_t written = login_reply_encode(&pkt, buf, sizeof(buf));
+    assert(written == login_reply_size(&pkt));
     assert(written == LOGIN_REPLY_MIN_SIZE);
 
     LoginReply parsed;
@@ -118,6 +122,7 @@ static void test_login_request(void)
     static uint8_t buf[LOGIN_REQUEST_MIN_SIZE + 65536];
     static uint8_t scratch[sizeof(buf)];
     size_t written = login_request_encode(&pkt, buf, sizeof(buf));
+    assert(written == login_request_size(&pkt));
     assert(written >= LOGIN_REQUEST_MIN_SIZE);
 
     LoginRequest parsed;
@@ -143,6 +148,7 @@ static void test_sensor_reading(void)
     static uint8_t buf[SENSOR_READING_MIN_SIZE + 0];
     static uint8_t scratch[sizeof(buf)];
     size_t written = sensor_reading_encode(&pkt, buf, sizeof(buf));
+    assert(written == sensor_reading_size(&pkt));
     assert(written == SENSOR_READING_MIN_SIZE);
 
     SensorReading parsed;

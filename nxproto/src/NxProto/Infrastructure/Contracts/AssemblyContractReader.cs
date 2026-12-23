@@ -32,14 +32,14 @@ public sealed class AssemblyContractReader : IContractReader
         ArgumentNullException.ThrowIfNull(path);
 
         path = Path.GetFullPath(path);
-        PortableExecutableReference assembly = MetadataReference.CreateFromFile(path);
+        PortableExecutableReference assembly = CreateReference(path);
         IEnumerable<string> dependencies = Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.dll")
             .Where(file => file != path)
             .Concat(Directory.EnumerateFiles(runtime, "*.dll"))
             .DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
         CSharpCompilation compilation = CSharpCompilation.Create(
             "Contracts",
-            references: [assembly, .. dependencies.Select(file => MetadataReference.CreateFromFile(file))],
+            references: [assembly, .. dependencies.Select(CreateReference)],
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary, metadataImportOptions: MetadataImportOptions.All));
 
@@ -50,6 +50,9 @@ public sealed class AssemblyContractReader : IContractReader
                 "Put the assemblies it depends on next to it with 'dotnet publish', or read the project instead.")
             : throw new InvalidOperationException($"'{path}' is not a .NET assembly.");
     }
+
+    private static PortableExecutableReference CreateReference(string path)
+        => MetadataReference.CreateFromFile(path, documentation: new DocumentationFile(Path.ChangeExtension(path, ".xml")));
 
     private static IEnumerable<INamedTypeSymbol> TypesIn(INamespaceOrTypeSymbol container) => container.GetMembers()
         .OfType<INamespaceOrTypeSymbol>()

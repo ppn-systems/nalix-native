@@ -14,6 +14,9 @@ internal static class Packets
 {
     public static WireType Int32 { get; } = new WireType.Scalar(ScalarKind.Int32);
 
+    public static WireType Enumeration(string name, params string[] values)
+        => new WireType.Enumeration(name, new WireType.Scalar(ScalarKind.UInt16), [.. values.Select((v, i) => new WireEnumValue(v, i))]);
+
     public static PacketSchema Create(string name, ushort opcode, params (string Name, WireType Type)[] fields)
         => new(name, opcode, [WireField.Header, .. fields.Select(f => new WireField(f.Name, f.Type))]);
 

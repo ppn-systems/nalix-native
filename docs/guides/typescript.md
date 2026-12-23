@@ -24,25 +24,27 @@ Pass the classes [NxProto](nxproto.md) generates from your C# packets. Requests,
 need no opcodes:
 
 ```typescript
-import { HistoryItem, HistoryQuery, ChatMessage, LoginReply, LoginRequest } from './packets.js';
+import { ChatMessage, HistoryItem, HistoryQuery, LoginReply, LoginRequest, LoginStatus } from './packets.js';
 
-const login = new LoginRequest();
-login.user = 'ana';
+const login = new LoginRequest({ user: 'ana', password: 'secret' });
 const reply = await client.request(login, LoginReply); // reply: LoginReply
+if (reply.status === LoginStatus.Accepted) console.log(`signed in as ${reply.userId}`);
 
-client.on(ChatMessage, (chat) => console.log(chat.text));
-client.send(new ChatMessage());
+client.on(ChatMessage, (chat) => console.log(chat.sentAt.toLocaleTimeString(), chat.sender, chat.text));
+client.send(new ChatMessage({ text: 'hello', sentAt: new Date() }));
 
 // Failures as values instead of exceptions
 const outcome = await client.tryRequest(login, LoginReply);
 if (!outcome.ok) console.log(outcome.kind, outcome.error.message); // timeout, rejected, unavailable, ...
 ```
 
+A constructor takes any of the members, and the others start empty. What each becomes is in the
+[type mapping](../type-mapping.md).
+
 Many packets in reply to one request, up to the one whose `isEndOfStream` is set:
 
 ```typescript
-const query = new HistoryQuery();
-query.limit = 50;
+const query = new HistoryQuery({ limit: 50 });
 for await (const item of client.stream(query, HistoryItem, { inactivityTimeoutMs: 10000 })) console.log(item.text);
 
 const all = await client.collectStream(query, HistoryItem); // asks again once if it stalls

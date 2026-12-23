@@ -32,12 +32,34 @@ public abstract record WireType
         };
     }
 
-    /// <summary>A fixed number of bytes that are copied as they are.</summary>
+    /// <summary>A number of which some values have names. Others may occur, too.</summary>
+    public sealed record Enumeration(string Name, Scalar Number, IReadOnlyList<WireEnumValue> Values) : WireType
+    {
+        /// <inheritdoc/>
+        public override int MinimumSize => this.Number.MinimumSize;
+
+        /// <summary>Whether values are combined, as those with <see cref="FlagsAttribute"/> are.</summary>
+        public bool IsFlags { get; init; }
+
+        /// <summary>What the contract says about it, in one line; empty when it says nothing.</summary>
+        public string Summary { get; init; } = "";
+
+        /// <inheritdoc/>
+        public bool Equals(Enumeration? other)
+            => other is not null && this.Name == other.Name && this.Number == other.Number && this.IsFlags == other.IsFlags
+            && this.Summary == other.Summary && this.Values.SequenceEqual(other.Values);
+
+        /// <inheritdoc/>
+        public override int GetHashCode() => HashCode.Combine(this.Name, this.Number, this.Values.Count);
+    }
+
+    /// <summary>A fixed number of bytes with a meaning of their own.</summary>
     public sealed record Opaque(OpaqueKind Kind) : WireType
     {
         /// <inheritdoc/>
         public override int MinimumSize => this.Kind switch
         {
+            OpaqueKind.DateTime => 8,
             OpaqueKind.Guid or OpaqueKind.Decimal or OpaqueKind.DateTimeOffset => 16,
             OpaqueKind.Bytes32 => 32,
             _ => throw new InvalidOperationException($"Unknown opaque kind '{this.Kind}'.")
@@ -74,6 +96,9 @@ public abstract record WireType
     /// <summary>Several values, one after the other. There is no marker for null.</summary>
     public sealed record Composite(string Name, IReadOnlyList<WireField> Fields) : WireType
     {
+        /// <summary>What the contract says about it, in one line; empty when it says nothing.</summary>
+        public string Summary { get; init; } = "";
+
         /// <inheritdoc/>
         public override int MinimumSize => this.Fields.Sum(f => f.Type.MinimumSize);
 

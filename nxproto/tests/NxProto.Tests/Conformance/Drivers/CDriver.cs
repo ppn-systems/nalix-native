@@ -47,6 +47,7 @@ internal static class CDriver
                     if ({{function}}_decode(&pkt, data, size) != size) { printf("refused\n\n"); return; }
                     {{PrintFields(packet.Fields, "pkt")}}
                     printf("\n");
+                    if ({{function}}_size(&pkt) != size) abort();
                     uint8_t* out = (uint8_t*)malloc(size);
                     if ({{function}}_encode(&pkt, out, size) != size) abort();
                     hex(out, size);
@@ -99,6 +100,15 @@ internal static class CDriver
     private static string Print(WireType type) => type switch
     {
         WireType.Header => "printf(\"%u/%u/%u/%u\", v.opcode, v.flags, v.priority, v.sequence_id);",
+        WireType.Enumeration enumeration => Print(enumeration.Number),
+        WireType.Opaque { Kind: OpaqueKind.DateTime } => Print(new WireType.Scalar(ScalarKind.Int64)),
+        WireType.Opaque { Kind: OpaqueKind.Guid } => """
+            char text[37];
+                Guid again;
+                guid_format(v, text);
+                if (!guid_parse(text, &again) || memcmp(&v, &again, sizeof(v))) abort();
+                printf("%s", text);
+            """,
         WireType.Scalar { Kind: ScalarKind.Int128 or ScalarKind.UInt128 } => "hex(&v, 16);",
         WireType.Scalar { Kind: ScalarKind.Single } => "uint32_t bits; memcpy(&bits, &v, 4); printf(\"%\" PRIu32, bits);",
         WireType.Scalar { Kind: ScalarKind.Double } => "uint64_t bits; memcpy(&bits, &v, 8); printf(\"%\" PRIu64, bits);",

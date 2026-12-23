@@ -21,14 +21,36 @@ the attributes that the [guide](guides/nxproto.md#declaring-packets) explains.
 | `float` | 4 | IEEE 754 | `float` | `f32` | `number` |
 | `double` | 8 | IEEE 754 | `double` | `f64` | `number` |
 | `decimal` | 16 | `int32` low, middle, high, flags | `Decimal` | `[u8; 16]` | `Uint8Array` |
-| `DateTime` | 8 | Ticks of 100 ns since 0001-01-01 in the lower 62 bits, `Kind` in the upper two | `int64_t` | `i64` | `bigint` |
+| `DateTime` | 8 | Ticks of 100 ns since 0001-01-01 in the lower 62 bits, `Kind` in the upper two | `DateTime` | `DateTime` | `Date` |
 | `TimeSpan`, `TimeOnly` | 8 | Ticks of 100 ns | `int64_t` | `i64` | `bigint` |
 | `DateOnly` | 4 | Days since 0001-01-01 | `int32_t` | `i32` | `number` |
-| `DateTimeOffset` | 16 | UTC ticks (8), offset in minutes (2), zeros (6) | `DateTimeOffset` | `[u8; 16]` | `Uint8Array` |
-| `Guid` | 16 | As .NET holds it: the first three groups are little-endian | `Guid` | `[u8; 16]` | `Uint8Array` |
+| `DateTimeOffset` | 16 | UTC ticks (8), offset in minutes (2), zeros (6) | `DateTimeOffset` | `DateTimeOffset` | `Date` |
+| `Guid` | 16 | As .NET holds it: the first three groups are little-endian | `Guid` | `Guid` | `string` |
 | `Bytes32` | 32 | The bytes | `Bytes32` | `[u8; 32]` | `Uint8Array` |
 | `Snowflake` | 8 | Integer | `uint64_t` | `u64` | `bigint` |
-| an enum | | Its underlying type | | | |
+| an enum | | Its underlying type | Constants of that type | A struct with constants | A union type and an object with its values |
+
+### Moments
+
+- **TypeScript**: every `Date` can be sent, as UTC. What was read is a `DateTime`, a `Date` that also has `ticks` and `kind`,
+  because a `Date` counts milliseconds only. `DateTimeOffset` adds `offsetMinutes`.
+- **Rust**: `DateTime` converts from and to `SystemTime` and milliseconds since 1970, and prints as ISO 8601. `now()` and
+  `SystemTime` need an operating system.
+- **C**: `date_time_from_unix_ms` and `date_time_to_unix_ms`.
+
+A `DateTime` of the kind `Local` or `Unspecified` does not say how far it is from UTC, so the conversions take it as UTC. Send
+UTC.
+
+### Enums
+
+Values without a name are kept as they are, so a host may add some. In C an enum is an integer of the right size next to
+constants such as `LOGIN_STATUS_BANNED`. Enums with `[Flags]` can be combined: `number` or `bigint` in TypeScript, `|` and
+`contains` in Rust.
+
+### GUIDs
+
+A `string` in TypeScript, in the usual form with hyphens. Rust prints and parses them, C has `guid_format` and
+`guid_parse`.
 
 ## Values of variable size
 

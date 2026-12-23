@@ -33,6 +33,9 @@ export class PacketHeader {
   }
 }
 
+/** What a new packet can start with: any of its properties. */
+export type PacketInit<T> = Partial<Omit<T, "encode">>;
+
 /** Writes little-endian values into a buffer that grows. */
 class WireWriter {
   private buffer: Uint8Array;
@@ -205,6 +208,8 @@ class WireReader {
 }
 
 /**
+ * As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream.
+ *
  * CountPacket: 11 bytes, opcode 0x7202.
  */
 export class CountPacket {
@@ -212,9 +217,18 @@ export class CountPacket {
   /** Size in bytes. */
   public static readonly MIN_SIZE: number = 11;
 
-  public header: PacketHeader = new PacketHeader();
-  public value: number = 0;
-  public isEndOfStream: boolean = false;
+  public header: PacketHeader;
+  /** The number asked for, or the number of this packet from 0. */
+  public value: number;
+  /** Set by the host on the last packet. */
+  public isEndOfStream: boolean;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<CountPacket> = {}) {
+    this.header = init.header ?? new PacketHeader(CountPacket.OPCODE);
+    this.value = init.value ?? 0;
+    this.isEndOfStream = init.isEndOfStream ?? false;
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(CountPacket.MIN_SIZE);
@@ -226,15 +240,17 @@ export class CountPacket {
 
   public static decode(raw: Uint8Array | ArrayBuffer): CountPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new CountPacket();
-    pkt.header = r.header();
-    pkt.value = r.int32();
-    pkt.isEndOfStream = r.bool();
-    return pkt;
+    return new CountPacket({
+      header: r.header(),
+      value: r.int32(),
+      isEndOfStream: r.bool(),
+    });
   }
 }
 
 /**
+ * Carries bytes both ways. Payload on the wire: int32 length + data.
+ *
  * EchoPacket: at least 10 bytes, opcode 0x7201.
  */
 export class EchoPacket {
@@ -242,8 +258,15 @@ export class EchoPacket {
   /** Size in bytes when every variable field is empty. */
   public static readonly MIN_SIZE: number = 10;
 
-  public header: PacketHeader = new PacketHeader();
-  public data: Uint8Array = new Uint8Array(0);
+  public header: PacketHeader;
+  /** The bytes to echo. */
+  public data: Uint8Array;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<EchoPacket> = {}) {
+    this.header = init.header ?? new PacketHeader(EchoPacket.OPCODE);
+    this.data = init.data ?? new Uint8Array(0);
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(EchoPacket.MIN_SIZE);
@@ -254,9 +277,9 @@ export class EchoPacket {
 
   public static decode(raw: Uint8Array | ArrayBuffer): EchoPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new EchoPacket();
-    pkt.header = r.header();
-    pkt.data = r.binary();
-    return pkt;
+    return new EchoPacket({
+      header: r.header(),
+      data: r.binary(),
+    });
   }
 }

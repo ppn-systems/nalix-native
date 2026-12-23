@@ -21,7 +21,7 @@ fn switch_over(
     timeout: Duration,
     switch: impl FnOnce(&mut SessionState) + 'static,
 ) -> Result<()> {
-    let packet = core.stamp(&request.to_packet());
+    let packet = core.stamp(request.to_packet());
     let sequence_id = packet.header.sequence_id;
     let is_ack = move |p: &Packet| {
         p.header.sequence_id == sequence_id && ControlMessage::from_packet(p).is_some_and(|c| c.control_type == ack)

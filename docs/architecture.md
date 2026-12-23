@@ -50,7 +50,7 @@ graph TD
 
 | Layer | Holds |
 | :--- | :--- |
-| `Domain/Wire` | `WireType` and `WireField`: how values travel. They know neither C# nor a target language. |
+| `Domain/Wire` | `WireType` and `WireField`: how values travel, and the names of enums. They know neither C# nor a target language. |
 | `Domain/Schemas` | `PacketSchema`: a packet as generators see it, always valid. |
 | `Domain/Contracts` | `PacketContract`: a packet as it is declared in C#. `PacketSchemaFactory` and `WireTypeMapper` turn it into a schema, `MemoryLayout` knows how .NET lays out what Nalix copies from memory. |
 | `Application` | `CodecGenerationService`, and the ports `IContractReader`, `ICodecGenerator` and `IFileStore`. |

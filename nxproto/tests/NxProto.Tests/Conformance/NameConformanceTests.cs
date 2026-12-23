@@ -40,6 +40,7 @@ public sealed partial class NameConformanceTests : WireConformance
         await this.GenerateAsync(new CCodecGenerator());
         _ = await RunAsync("gcc", ["-std=c99", "-Wall", "-Wextra", "-Werror", "-Iinclude", "src/packets.c", "tests/packets_test.c", "-o", "tests/run"]);
         _ = await RunAsync(Path.Combine(Folder, "tests", "run"), []);
+        _ = await RunAsync("gcc", ["-std=c99", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-I" + ClientHeaders, "-fsyntax-only", "src/packets_client.c"]);
         await File.WriteAllTextAsync(Path.Combine(Folder, "header.cpp"), "#include \"include/packets.h\"\n");
         _ = await RunAsync("g++", ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "header.cpp"]);
     }
@@ -74,6 +75,9 @@ public sealed partial class NameConformanceTests : WireConformance
                 .. all.Select(f => (f.Name, f.Type)),
                 ("Structure", new WireType.Composite("Structure", all)),
                 ("Structures", new WireType.Map(text, new WireType.Nullable(new WireType.Composite("Structure", all)))),
+                ("Kind", Packets.Enumeration("Kind", [.. Words.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(TypeNames.Member)])),
+                ("Moment", new WireType.Opaque(OpaqueKind.DateTime)),
+                ("Zoned", new WireType.Opaque(OpaqueKind.DateTimeOffset)),
                 ("Numbers", new WireType.Sequence(Packets.Int32)),
                 ("Guid", new WireType.Opaque(OpaqueKind.Guid))
             ]);
@@ -81,7 +85,7 @@ public sealed partial class NameConformanceTests : WireConformance
         // Every name in the generated code becomes the name of a packet, unless the generator refuses it.
         string code = string.Concat(generator.Generate([words]).Select(f => f.Content));
         List<PacketSchema> packets = [words];
-        foreach (string name in Identifier().Matches(code).Select(m => m.Value).Distinct().Where(n => n is not ("Words" or "Structure")))
+        foreach (string name in Identifier().Matches(code).Select(m => m.Value).Distinct().Where(n => n is not ("Words" or "Structure" or "Kind")))
         {
             PacketSchema packet = Packets.Create(name, (ushort)(packets.Count + 1), ("Id", Packets.Int32), ("Name", text));
             try

@@ -28,14 +28,15 @@ internal static class TypeScriptTestTemplate
             string name = packet.Name;
             _ = code.AppendLine($$"""
                 test('{{name}} round trip', () => {
-                  const pkt = new P.{{name}}();
+                  const pkt = new P.{{name}}({
                 """);
             for (int i = 0; i < packet.Fields.Count; i++)
             {
                 WireField field = packet.Fields[i];
-                _ = code.AppendLine($"  pkt.{TypeScriptTypeMapper.Property(field.Name)} = {Sample(field.Type, name, i + 1)};");
+                _ = code.AppendLine($"    {TypeScriptTypeMapper.Property(field.Name)}: {Sample(field.Type, name, i + 1)},");
             }
             _ = code.AppendLine($$"""
+                  });
 
                   const encoded = pkt.encode();
                   assert.ok(encoded.byteLength {{(packet.IsVariable ? ">=" : "===")}} P.{{name}}.MIN_SIZE);
@@ -59,6 +60,10 @@ internal static class TypeScriptTestTemplate
         WireType.Map map => $"new Map([[{Sample(map.Key, packet, seed)}, {Sample(map.Value, packet, seed + 1)}]])",
         WireType.Nullable nullable => Sample(nullable.Value, packet, seed),
         WireType.Composite composite => TypeScriptTypeMapper.Literal(composite, t => Sample(t, packet, seed)),
+        WireType.Enumeration enumeration => $"P.{enumeration.Name}.{enumeration.Values[^1].Name}",
+        WireType.Opaque { Kind: OpaqueKind.Guid } => $"'{seed:x8}-0123-4567-89ab-cdef00000000'",
+        WireType.Opaque { Kind: OpaqueKind.DateTime } => $"new P.DateTime({638000000000000000L + seed}n)",
+        WireType.Opaque { Kind: OpaqueKind.DateTimeOffset } => $"new P.DateTimeOffset({638000000000000000L + seed}n, -{seed})",
         WireType.Scalar { Kind: ScalarKind.Bool } => "true",
         WireType.Scalar { Kind: ScalarKind.Int64 or ScalarKind.UInt64 } => $"{123456789012345000L + seed}n",
         WireType.Scalar { Kind: ScalarKind.Single or ScalarKind.Double } => $"-{seed}.25",

@@ -85,14 +85,14 @@ impl Text {
     }
 }
 
-stream_messages!(Text);
+packet_messages!(; stream: Text);
 
 #[test]
 fn a_stream_ends_after_its_last_packet_and_leaves_pushes_alone() {
     let host = Host::start();
     let session = connected(&host);
-    let pushes = session.channel(PUSH, None);
-    let mut stream = session.stream(&Packet::new(COUNT, [5]), &StreamOptions::default(), is(4)).unwrap();
+    let pushes = session.channel_opcode(PUSH, None);
+    let mut stream = session.stream_until(&Packet::new(COUNT, [5]), &StreamOptions::default(), is(4)).unwrap();
     let packets: Vec<_> = stream.by_ref().collect::<Result<_>>().unwrap();
     assert_eq!(values(&packets), [0, 1, 2, 3, 4]);
     assert!(stream.next().is_none());
@@ -110,8 +110,8 @@ fn parallel_streams_and_requests_do_not_mix() {
             thread::spawn(move || {
                 for _ in 0..20 {
                     let request = Packet::new(COUNT, [n * 10]);
-                    let stream = session.stream(&request, &StreamOptions::default(), is(n * 10 - 1)).unwrap();
-                    let reply = session.request(&Packet::new(ECHO, [n]), &RequestOptions::default()).unwrap();
+                    let stream = session.stream_until(&request, &StreamOptions::default(), is(n * 10 - 1)).unwrap();
+                    let reply = session.request::<Packet>(&Packet::new(ECHO, [n])).unwrap();
                     assert_eq!(reply.payload, [n]);
                     assert_eq!(values(&stream.collect::<Result<Vec<_>>>().unwrap()), (0..n * 10).collect::<Vec<_>>());
                 }
@@ -125,7 +125,9 @@ fn parallel_streams_and_requests_do_not_mix() {
 fn streams_fail_with_the_reason() {
     let host = Host::start();
     let session = connected(&host);
-    let open = |opcode, options: &StreamOptions| session.stream(&Packet::new(opcode, [1]), options, |_| false).unwrap();
+    let open = |opcode, options: &StreamOptions| {
+        session.stream_until(&Packet::new(opcode, [1]), options, |_: &Packet| false).unwrap()
+    };
 
     let quiet = StreamOptions { inactivity_timeout: Some(ms(50)), ..Default::default() };
     let mut stream = open(COUNT, &quiet);
@@ -142,13 +144,13 @@ fn streams_fail_with_the_reason() {
     assert_eq!(corrupt.code, StatusCode::Unauthenticated);
 
     let mut stream = open(SILENT, &StreamOptions::default());
-    let channel = session.channel(PUSH, None);
+    let channel = session.channel_opcode(PUSH, None);
     let other = session.clone();
     let hang_up = thread::spawn(move || other.send(&Packet::new(HANG_UP, b"")).unwrap());
     assert_eq!(stream.next().unwrap().unwrap_err().code, StatusCode::Unavailable);
     assert_eq!(channel.receive(None).unwrap_err().code, StatusCode::Unavailable);
     hang_up.join().unwrap();
-    assert!(session.stream(&Packet::new(COUNT, [1]), &StreamOptions::default(), is(0)).is_err());
+    assert!(session.stream_until(&Packet::new(COUNT, [1]), &StreamOptions::default(), is(0)).is_err());
 }
 
 #[test]
@@ -157,16 +159,16 @@ fn collecting_repeats_a_stream_that_stalled() {
     let session = connected(&host);
     let request = Packet::new(STALLS_ONCE, b"");
     let options = CollectOptions { timeout: Some(ms(100)), max_attempts: 1, ..Default::default() };
-    let error = session.collect_stream(&request, &options, is(2)).unwrap_err();
+    let error = session.collect_until(&request, &options, is(2)).unwrap_err();
     assert_eq!(error.code, StatusCode::DeadlineExceeded);
 
     let host = Host::start();
     let session = connected(&host);
     let options = CollectOptions { max_attempts: 2, ..options };
-    assert_eq!(values(&session.collect_stream(&request, &options, is(2)).unwrap()), [0, 1, 2]);
+    assert_eq!(values(&session.collect_until(&request, &options, is(2)).unwrap()), [0, 1, 2]);
     assert_eq!(host.count(STALLS_ONCE), 2);
     // A refusal is final.
-    assert!(session.collect_stream(&Packet::new(REFUSED, b""), &options, is(2)).is_err());
+    assert!(session.collect_until(&Packet::new(REFUSED, b""), &options, is(2)).is_err());
     assert_eq!(host.count(REFUSED), 1);
 }
 
@@ -188,9 +190,9 @@ fn a_reply_may_have_a_header_and_several_streams() {
 fn a_bounded_channel_drops_the_oldest_and_ends_with_the_session() {
     let host = Host::start();
     let session = connected(&host);
-    let bounded = session.channel(PUSH, Some(2));
-    let all = session.channel(PUSH, None);
-    session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
+    let bounded = session.channel_opcode(PUSH, Some(2));
+    let all = session.channel_opcode(PUSH, None);
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
     for i in 0..3 {
         assert_eq!(all.receive(Some(WAIT)).unwrap().payload, [i]);
     }
@@ -207,30 +209,31 @@ fn waiting_for_a_push_and_matching_replies_by_content() {
     let host = Host::start();
     let session = connected(&host);
     let other = session.clone();
-    let waiting = thread::spawn(move || other.wait_for(|p| p.opcode() == PUSH && p.payload == [2], WAIT));
+    let waiting = thread::spawn(move || other.wait_for(|p: &Packet| p.opcode() == PUSH && p.payload == [2], WAIT));
     while !waiting.is_finished() {
-        session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
+        session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
         thread::sleep(ms(5));
     }
     assert_eq!(waiting.join().unwrap().unwrap().payload, [2]);
-    assert_eq!(session.wait_for(|_| false, ms(10)).unwrap_err().code, StatusCode::DeadlineExceeded);
+    assert_eq!(session.wait_for(|_: &Packet| false, ms(10)).unwrap_err().code, StatusCode::DeadlineExceeded);
 
     let options = RequestOptions::default();
-    let push = session.request_matching(&Packet::new(PUSH_THREE, b""), &options, |p| p.payload == [1]).unwrap();
+    let push =
+        session.request_matching(&Packet::new(PUSH_THREE, b""), &options, |p: &Packet| p.payload == [1]).unwrap();
     assert_eq!(push.opcode(), PUSH);
 
     // A filter that panics matches nothing and leaves the session alone.
     let short = RequestOptions::with_timeout(ms(50));
-    let error = session.request_matching(&Packet::new(ECHO, b""), &short, |_| panic!("filter")).unwrap_err();
+    let error = session.request_matching(&Packet::new(ECHO, b""), &short, |_: &Packet| panic!("filter")).unwrap_err();
     assert_eq!(error.code, StatusCode::DeadlineExceeded);
     let other = session.clone();
-    let waiting = thread::spawn(move || other.wait_for(|_| panic!("filter"), ms(100)).unwrap_err().code);
-    session.request(&Packet::new(PUSH_THREE, b""), &options).unwrap();
+    let waiting = thread::spawn(move || other.wait_for(|_: &Packet| panic!("filter"), ms(100)).unwrap_err().code);
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
     assert_eq!(waiting.join().unwrap(), StatusCode::DeadlineExceeded);
-    session.request(&Packet::new(ECHO, b""), &options).unwrap();
+    session.request::<Packet>(&Packet::new(ECHO, b"")).unwrap();
 
     session.disconnect();
-    assert_eq!(session.wait_for(|_| true, WAIT).unwrap_err().code, StatusCode::Unavailable);
+    assert_eq!(session.wait_for(|_: &Packet| true, WAIT).unwrap_err().code, StatusCode::Unavailable);
 }
 
 #[test]
@@ -238,33 +241,33 @@ fn typed_messages() {
     let host = Host::start();
     let session = connected(&host);
     let text = |text: &str| Text { text: text.into(), is_end_of_stream: true };
-    let options = RequestOptions::default();
     for message in [text(""), text("hello"), text(&"long".repeat(20_000))] {
-        let reply: Text = session.request_message(&message, &options).unwrap();
+        let reply: Text = session.request(&message).unwrap();
         assert_eq!(reply, message);
     }
     // Another type of reply does not count, as in the C# SDK.
     let short = RequestOptions::with_timeout(ms(50));
-    let error = session.request_message::<Count>(&text("hello"), &short).unwrap_err();
+    let error = session.request_with::<Count>(&text("hello"), &short).unwrap_err();
     assert_eq!(error.code, StatusCode::DeadlineExceeded);
 
     let counts = |n: u8| (0..n).map(|value| Count { value }).collect::<Vec<_>>();
-    let stream = session.stream_messages::<Count>(&Count { value: 5 }, &StreamOptions::default()).unwrap();
+    let stream = session.stream::<Count>(&Count { value: 5 }).unwrap();
     assert_eq!(stream.collect::<Result<Vec<_>>>().unwrap(), counts(5));
-    let collected: Vec<Count> = session.collect_messages(&Count { value: 5 }, &CollectOptions::default()).unwrap();
+    let collected: Vec<Count> = session.collect(&Count { value: 5 }).unwrap();
     assert_eq!(collected, counts(5));
 
     // What answers nothing reaches the subscribers, typed; what cannot be decoded reaches on_error.
     let (sender, messages) = channel();
-    session.on_message::<Text>(move |m| sender.send(m.text.clone()).unwrap()).detach();
+    session.on(move |m: &Text| sender.send(m.text.clone()).unwrap()).detach();
     let (sender, errors) = channel();
     session.on_error(move |e| sender.send(e.code).unwrap()).detach();
-    let queue = session.message_channel::<Text>(None);
-    session.send_message(&text("push")).unwrap();
+    let queue = session.channel::<Text>(None);
+    session.send(&text("push")).unwrap();
     assert_eq!(messages.recv_timeout(WAIT).unwrap(), "push");
     assert_eq!(queue.receive(Some(WAIT)).unwrap(), text("push"));
     session.send(&Packet::new(ECHO, [0, 0xFF])).unwrap();
     assert_eq!(errors.recv_timeout(WAIT).unwrap(), StatusCode::DataLoss);
+    assert!(errors.try_recv().is_err(), "only one subscriber reads that type");
     assert_eq!(queue.receive(Some(WAIT)).unwrap_err().code, StatusCode::DataLoss);
 }
 
@@ -329,13 +332,13 @@ fn messages_can_be_awaited_and_follow_a_header() {
     let host = Host::start();
     let session = connected(&host);
     let other = session.clone();
-    let waiting = thread::spawn(move || other.wait_for_message(|m: &Pushed| m.value == 2, WAIT));
+    let waiting = thread::spawn(move || other.wait_for(|m: &Pushed| m.value == 2, WAIT));
     while !waiting.is_finished() {
-        session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
+        session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
         thread::sleep(ms(5));
     }
     assert_eq!(waiting.join().unwrap().unwrap(), Pushed { value: 2 });
-    let nothing = session.wait_for_message(|_: &Pushed| false, ms(10)).unwrap_err();
+    let nothing = session.wait_for(|_: &Pushed| false, ms(10)).unwrap_err();
     assert_eq!(nothing.code, StatusCode::DeadlineExceeded);
 
     let (header, items): (Header, Vec<Item>) = session.request_with_stream(&Start { value: 0 }, WAIT).unwrap();
@@ -347,10 +350,10 @@ fn messages_can_be_awaited_and_follow_a_header() {
 fn messages_that_do_not_fit_are_refused() {
     let host = Host::start();
     let session = connected(&host);
-    assert_eq!(session.send_message(&Broken).unwrap_err().code, StatusCode::InvalidArgument);
+    assert_eq!(session.send(&Broken).unwrap_err().code, StatusCode::InvalidArgument);
     assert_eq!(host.count(COUNT), 0, "nothing may be sent");
-    assert_eq!(Broken::from_packet(&Packet::new(ECHO, b"x")).unwrap_err().code, StatusCode::InvalidArgument);
-    assert_eq!(Broken::from_packet(&Packet::new(COUNT, b"x")).unwrap_err().code, StatusCode::DataLoss);
+    assert_eq!(Broken::from_packet(Packet::new(ECHO, b"x")).unwrap_err().code, StatusCode::InvalidArgument);
+    assert_eq!(Broken::from_packet(Packet::new(COUNT, b"x")).unwrap_err().code, StatusCode::DataLoss);
 }
 
 #[test]
@@ -362,15 +365,15 @@ fn every_connection_ends_with_one_event() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     session
-        .once(PUSH, move |_| {
+        .once_opcode(PUSH, move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
         })
         .detach();
 
     session.disconnect(); // was not connected
     session.connect_with_resume().unwrap();
-    session.request(&Packet::new(PUSH_THREE, b""), &RequestOptions::default()).unwrap();
-    session.wait_for(|p| p.payload == [2], ms(50)).ok();
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
+    session.wait_for(|p: &Packet| p.payload == [2], ms(50)).ok();
     host.drop_connections();
     assert_eq!(ends.recv_timeout(WAIT).unwrap(), StatusCode::Unavailable);
     session.connect_with_resume().unwrap();

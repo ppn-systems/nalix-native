@@ -5,11 +5,13 @@ on:
     branches: [ main, master ]
     paths:
       - 'examples/c/**'
+      - 'clients/native/include/**'
       - '.github/workflows/ci-examples-c.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'examples/c/**'
+      - 'clients/native/include/**'
       - '.github/workflows/ci-examples-c.yml'
   workflow_dispatch:
 
@@ -33,3 +35,4 @@ jobs:
       run: |
         gcc -Wall -Wextra -Werror -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packets_test.c -o packets_test
         ./packets_test
+        gcc -Wall -Wextra -Werror -Iexamples/c/include -Iclients/native/include -fsyntax-only examples/c/src/packets_client.c

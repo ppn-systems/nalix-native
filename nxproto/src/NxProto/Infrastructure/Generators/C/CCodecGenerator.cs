@@ -7,7 +7,7 @@ using NxProto.Domain.Schemas;
 namespace NxProto.Infrastructure.Generators.C;
 
 /// <summary>
-/// Generates C99: a header, a source file and a test program.
+/// Generates C99: a header and a source file, a test program, and a second pair of files that connects them with the client.
 /// </summary>
 public sealed class CCodecGenerator : ICodecGenerator
 {
@@ -21,11 +21,14 @@ public sealed class CCodecGenerator : ICodecGenerator
     public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
     {
         ArgumentNullException.ThrowIfNull(packets);
-        GeneratedNames.Check(packets, CNaming.TypesFor(packets), CNaming.Function, CNaming.Field);
+        GeneratedNames.Check(packets, CNaming.TypesFor(packets), CNaming.Function, CNaming.Field, CNaming.Macro);
+        CNaming.CheckConstants(packets);
         return
         [
             new GeneratedFile("include/packets.h", CHeaderTemplate.Render(packets)),
             new GeneratedFile("src/packets.c", CSourceTemplate.Render(packets)),
+            new GeneratedFile("include/packets_client.h", CClientTemplate.RenderHeader(packets)),
+            new GeneratedFile("src/packets_client.c", CClientTemplate.RenderSource(packets)),
             new GeneratedFile("tests/packets_test.c", CTestTemplate.Render(packets))
         ];
     }

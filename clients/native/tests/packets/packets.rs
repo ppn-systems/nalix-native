@@ -152,12 +152,26 @@ impl PacketHeader {
     }
 }
 
+/// As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream.
+///
 /// CountPacket: 11 bytes, opcode 0x7202.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CountPacket {
     pub header: PacketHeader,
+    /// The number asked for, or the number of this packet from 0.
     pub value: i32,
+    /// Set by the host on the last packet.
     pub is_end_of_stream: bool,
+}
+
+impl Default for CountPacket {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            value: Default::default(),
+            is_end_of_stream: Default::default(),
+        }
+    }
 }
 
 impl CountPacket {
@@ -193,11 +207,23 @@ impl CountPacket {
     }
 }
 
+/// Carries bytes both ways. Payload on the wire: int32 length + data.
+///
 /// EchoPacket: at least 10 bytes, opcode 0x7201.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EchoPacket {
     pub header: PacketHeader,
+    /// The bytes to echo.
     pub data: Vec<u8>,
+}
+
+impl Default for EchoPacket {
+    fn default() -> Self {
+        Self {
+            header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
+            data: Default::default(),
+        }
+    }
 }
 
 impl EchoPacket {

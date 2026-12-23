@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::channel::Decoder;
+use crate::abstractions::networking::message::FromPacket;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::options::{CollectOptions, StreamOptions};
@@ -15,19 +15,18 @@ type EndTest<T> = Box<dyn Fn(&T) -> bool + Send>;
 #[must_use = "a stream does nothing unless it is read"]
 pub struct PacketStream<T = Packet> {
     route: Route,
-    decode: Decoder<T>,
     is_end: EndTest<T>,
     inactivity_timeout: Option<Duration>,
     done: bool,
 }
 
-impl<T> PacketStream<T> {
+impl<T: FromPacket> PacketStream<T> {
     fn read(&mut self, deadline: Option<Instant>) -> Result<Option<T>> {
         if self.done {
             return Ok(None);
         }
         let quiet = self.inactivity_timeout.and_then(|t| Instant::now().checked_add(t));
-        let result = self.route.receive(deadline.into_iter().chain(quiet).min()).and_then(self.decode);
+        let result = self.route.receive(deadline.into_iter().chain(quiet).min()).and_then(T::from_packet);
         self.done = match &result {
             Ok(item) => (self.is_end)(item),
             Err(_) => true,
@@ -36,7 +35,7 @@ impl<T> PacketStream<T> {
     }
 }
 
-impl<T> Iterator for PacketStream<T> {
+impl<T: FromPacket> Iterator for PacketStream<T> {
     type Item = Result<T>;
 
     fn next(&mut self) -> Option<Result<T>> {
@@ -44,17 +43,22 @@ impl<T> Iterator for PacketStream<T> {
     }
 }
 
-/// How the packets of a stream are recognized and read.
+/// How the packets of a stream are recognized.
 pub struct StreamShape<T> {
     /// Replies with another opcode are left to other listeners.
-    pub opcode: Option<u16>,
-    pub decode: Decoder<T>,
-    pub is_end: EndTest<T>,
+    opcode: Option<u16>,
+    is_end: EndTest<T>,
+}
+
+impl<T: FromPacket> StreamShape<T> {
+    pub fn until(is_end: impl Fn(&T) -> bool + Send + 'static) -> Self {
+        Self { opcode: T::ACCEPTED_OPCODE, is_end: Box::new(is_end) }
+    }
 }
 
 pub fn stream<T>(
     core: &Core,
-    request: &Packet,
+    request: Packet,
     options: &StreamOptions,
     shape: StreamShape<T>,
 ) -> Result<PacketStream<T>> {
@@ -63,36 +67,30 @@ pub fn stream<T>(
     let opcode = shape.opcode;
     let route = core.routes.claim(&request, move |p| opcode.is_none_or(|o| o == p.opcode()));
     core.transmit(&request, options.encrypt, |_| {})?;
-    Ok(PacketStream {
-        route,
-        decode: shape.decode,
-        is_end: shape.is_end,
-        inactivity_timeout: options.inactivity_timeout,
-        done: false,
-    })
+    Ok(PacketStream { route, is_end: shape.is_end, inactivity_timeout: options.inactivity_timeout, done: false })
 }
 
 /// Receives a whole stream, repeating the request when it did not complete in time. Every attempt gets a sequence id of
 /// its own, so packets of an abandoned one cannot mix in. Matches StreamExtensions.CollectStreamAsync.
-pub fn collect<T>(
+pub fn collect<T: FromPacket>(
     core: &Core,
-    request: &Packet,
+    request: Packet,
     options: &CollectOptions,
     shape: impl Fn() -> StreamShape<T>,
 ) -> Result<Vec<T>> {
-    let request = request.clone().with_sequence_id(0);
+    let request = request.with_sequence_id(0);
     let open = StreamOptions { encrypt: options.encrypt, inactivity_timeout: None };
     let mut attempt = 1;
     loop {
         let deadline = options.timeout.and_then(|t| Instant::now().checked_add(t));
-        match read_all(stream(core, &request, &open, shape())?, deadline) {
+        match read_all(stream(core, request.clone(), &open, shape())?, deadline) {
             Err(e) if is_timeout(&e) && attempt < options.max_attempts => attempt += 1,
             result => return result,
         }
     }
 }
 
-fn read_all<T>(mut stream: PacketStream<T>, deadline: Option<Instant>) -> Result<Vec<T>> {
+fn read_all<T: FromPacket>(mut stream: PacketStream<T>, deadline: Option<Instant>) -> Result<Vec<T>> {
     let mut items = Vec::new();
     while let Some(item) = stream.read(deadline)? {
         items.push(item);
@@ -116,7 +114,7 @@ pub struct StreamPart<'a> {
 /// get `timeout` of their own. Matches HeaderStreamExtensions.RequestWithStreamAsync.
 pub fn request_with_streams(
     core: &Core,
-    request: &Packet,
+    request: Packet,
     header_opcode: u16,
     parts: &[StreamPart<'_>],
     timeout: Duration,

@@ -32,7 +32,7 @@ public enum ScalarKind
     /// <summary>Unsigned, 64 bits.</summary>
     UInt64,
 
-    /// <summary>Signed, 64 bits. Also the ticks of times, and the kind and ticks of a <see cref="DateTime"/>.</summary>
+    /// <summary>Signed, 64 bits. Also the ticks of a <see cref="TimeSpan"/> or <see cref="TimeOnly"/>.</summary>
     Int64,
 
     /// <summary>Unsigned, 128 bits.</summary>

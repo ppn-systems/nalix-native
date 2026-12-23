@@ -33,7 +33,7 @@ pub unsafe extern "C" fn nalix_session_stream(
                 (inactivity_timeout_ms > 0).then(|| Duration::from_millis(inactivity_timeout_ms.into()));
             let options = StreamOptions { inactivity_timeout, ..Default::default() };
             // Only the caller can read the payloads, so it decides which packet is the last.
-            let packets = s.stream(&Packet::new(opcode, bytes(payload, payload_len)?), &options, |_| false)?;
+            let packets = s.stream_until(&Packet::new(opcode, bytes(payload, payload_len)?), &options, |_| false)?;
             out.write(Box::into_raw(Box::new(NalixStream { packets })));
             Ok(())
         })

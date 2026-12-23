@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using NxProto.Domain;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 using NxProto.Infrastructure.Generators.C;
@@ -14,7 +15,7 @@ public sealed class CCodecGeneratorTests
 
     [Fact]
     public void Generate_ProducesHeaderSourceAndTest() => Assert.Equal(
-        ["include/packets.h", "src/packets.c", "tests/packets_test.c"],
+        ["include/packets.h", "src/packets.c", "include/packets_client.h", "src/packets_client.c", "tests/packets_test.c"],
         _generator.Generate([Packets.Create("Sample", 1)]).Select(f => f.Path));
 
     [Fact]
@@ -40,6 +41,32 @@ public sealed class CCodecGeneratorTests
         Assert.Contains("void lists_free(Lists* pkt);", header, StringComparison.Ordinal);
         Assert.DoesNotContain("flat_free", header, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Enums_AreConstantsOfTheirNumberType()
+    {
+        WireType.Enumeration large = new("Large", new WireType.Scalar(ScalarKind.UInt32), [new WireEnumValue("Most", uint.MaxValue)]);
+        string header = Packets.Generate(_generator, "include/packets.h",
+            Packets.Create("Probe", 1, ("Color", Packets.Enumeration("Color", "None", "DarkRed")), ("Large", large)));
+
+        Assert.Contains("typedef uint16_t Color;\nenum {\n    COLOR_NONE = 0,\n    COLOR_DARK_RED = 1\n};", header, StringComparison.Ordinal);
+        Assert.Contains("#define LARGE_MOST ((Large)4294967295LL)", header, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Size", "Max", "Size.Max: 'SIZE_MAX' is taken in the generated code")]
+    [InlineData("Uint8", "Max", "Uint8.Max: 'UINT8_MAX' is taken in the generated code")]
+    [InlineData("Probe", "Opcode", "Probe.Opcode and Probe: 'PROBE_OPCODE' is taken in the generated code")]
+    public void ConstantsThatAreTaken_AreRefused(string name, string value, string problem)
+    {
+        PacketSchema packet = Packets.Create(name == "Probe" ? "Probe" : "Other", 1, ("Value", Packets.Enumeration(name, value)));
+
+        InvalidContractException error = Assert.Throws<InvalidContractException>(() => CNamingCheck(packet));
+        Assert.Equal(problem, Assert.Single(error.Problems));
+    }
+
+    // Without the check for types, which refuses some of them earlier.
+    private static void CNamingCheck(PacketSchema packet) => CNaming.CheckConstants([packet]);
 
     [Fact]
     public void Names_AreSnakeCaseAndNotReserved()

@@ -371,12 +371,11 @@ impl Core {
     }
 
     /// `packet` with a sequence id: its own, or a new one when it has none.
-    pub fn stamp(&self, packet: &Packet) -> Packet {
-        let sequence_id = match packet.header.sequence_id {
-            0 => self.next_sequence_id(),
-            id => id,
-        };
-        Packet { header: PacketHeader { sequence_id, ..packet.header }, payload: packet.payload.clone() }
+    pub fn stamp(&self, mut packet: Packet) -> Packet {
+        if packet.header.sequence_id == 0 {
+            packet.header.sequence_id = self.next_sequence_id();
+        }
+        packet
     }
 
     /// Encodes and queues a frame, then applies `after` to the session state before any later frame is encoded.

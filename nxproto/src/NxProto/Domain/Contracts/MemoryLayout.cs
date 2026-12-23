@@ -35,6 +35,8 @@ internal static class MemoryLayout
         return WireTypeMapper.MapSimple(type) switch
         {
             WireType.Scalar scalar => new Block(scalar, scalar.MinimumSize),
+            WireType.Enumeration enumeration => new Block(enumeration, enumeration.MinimumSize),
+            WireType.Opaque { Kind: OpaqueKind.DateTime } moment => new Block(moment, sizeof(long)),
             WireType.Opaque { Kind: OpaqueKind.Guid } guid => new Block(guid, sizeof(int)),
             WireType.Opaque { Kind: OpaqueKind.Bytes32 } bytes => new Block(bytes, sizeof(long)),
             _ => null // a decimal or DateTimeOffset looks different in memory than on its own
@@ -57,12 +59,12 @@ internal static class MemoryLayout
             int own = Math.Min(block.Alignment, type.Pack);
             alignment = Math.Max(alignment, own);
             offset = Pad(fields, offset, AlignUp(offset, own));
-            fields.Add(new WireField(TypeNames.Member(member.Name), block.Type));
+            fields.Add(new WireField(TypeNames.Member(member.Name), block.Type) { Summary = member.Summary });
             offset += block.Type.MinimumSize;
         }
 
         _ = Pad(fields, offset, AlignUp(offset, alignment));
-        return new Block(new WireType.Composite(TypeNames.Of(type), fields), alignment);
+        return new Block(new WireType.Composite(TypeNames.Of(type), fields) { Summary = type.Summary }, alignment);
     }
 
     // Tuples have automatic layout. 64-bit .NET puts numbers first, the largest ones in front, then everything else.
@@ -101,8 +103,8 @@ internal static class MemoryLayout
         return new Block(new WireType.Composite(name, fields), alignment);
     }
 
-    // What C# calls a primitive type.
-    private static bool IsNumber(ContractType type) => type.FullName is "System.Boolean" or "System.Byte" or "System.SByte"
+    // What C# calls a primitive type, and enums, which .NET treats like the type behind them.
+    private static bool IsNumber(ContractType type) => (type.Enumeration?.Underlying ?? type).FullName is "System.Boolean" or "System.Byte" or "System.SByte"
         or "System.Char" or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32" or "System.Int64"
         or "System.UInt64" or "System.Single" or "System.Double";
 

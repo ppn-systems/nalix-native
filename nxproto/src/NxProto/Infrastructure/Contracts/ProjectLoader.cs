@@ -74,12 +74,14 @@ internal sealed class ProjectLoader
                 : MetadataReference.CreateFromFile(reference.Reference, reference.Properties));
         }
 
+        // Without it, documentation counts as an ordinary comment in projects that write no documentation file.
+        CSharpParseOptions options = command.ParseOptions.WithDocumentationMode(DocumentationMode.Parse);
         List<SyntaxTree> sources = [];
         foreach (CommandLineSourceFile file in command.SourceFiles)
         {
             using FileStream stream = File.OpenRead(file.Path);
             sources.Add(CSharpSyntaxTree.ParseText(
-                SourceText.From(stream, command.Encoding), command.ParseOptions, file.Path, cancellationToken));
+                SourceText.From(stream, command.Encoding), options, file.Path, cancellationToken));
         }
         return CSharpCompilation.Create(
             command.CompilationName ?? Path.GetFileNameWithoutExtension(path),

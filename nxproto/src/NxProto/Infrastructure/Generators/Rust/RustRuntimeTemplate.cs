@@ -259,5 +259,6 @@ internal static class RustRuntimeTemplate
             _ = code.AppendLine(ReaderText);
         }
         _ = code.AppendLine(Header);
+        RustValueTemplate.Write(code, types);
     }
 }

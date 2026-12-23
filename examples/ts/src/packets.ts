@@ -33,6 +33,9 @@ export class PacketHeader {
   }
 }
 
+/** What a new packet can start with: any of its properties. */
+export type PacketInit<T> = Partial<Omit<T, "encode">>;
+
 /** Writes little-endian values into a buffer that grows. */
 class WireWriter {
   private buffer: Uint8Array;
@@ -204,7 +207,80 @@ class WireReader {
   }
 }
 
+/** A GUID travels as .NET holds it: the first three groups are little-endian. */
+function swapGuid(b: Uint8Array): Uint8Array {
+  return new Uint8Array([b[3]!, b[2]!, b[1]!, b[0]!, b[5]!, b[4]!, b[7]!, b[6]!, ...b.subarray(8)]);
+}
+
+function writeGuid(w: WireWriter, value: string): void {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new RangeError(`Not a GUID: ${value}`);
+  }
+  const digits = value.replace(/-/g, "");
+  w.fixed(swapGuid(Uint8Array.from({ length: 16 }, (_, i) => parseInt(digits.slice(2 * i, 2 * i + 2), 16))), 16);
+}
+
+function readGuid(r: WireReader): string {
+  const digits = Array.from(swapGuid(r.fixed(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return digits.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
 /**
+ * A Date that keeps what .NET sends and a Date has no room for. Packets that were read hold these, so that sending
+ * them on changes nothing. To write a moment, any Date will do.
+ */
+export class DateTime extends Date {
+  /** Steps of 100 ns since 0001-01-01. */
+  public readonly ticks: bigint;
+  /** The DateTimeKind: 0 when the sender did not say, 1 for UTC, 2 for the local time of the sender. */
+  public readonly kind: number;
+
+  /** The Date is right for UTC. Ticks of any other kind are taken as UTC, as nothing tells the difference. */
+  constructor(ticks: bigint, kind: number = 1) {
+    super(Number(ticks / 10000n) - 62135596800000);
+    this.ticks = ticks;
+    this.kind = kind;
+  }
+
+  /** Returns the same moment with ticks. */
+  public static from(date: Date): DateTime {
+    // Methods such as setHours change the Date and leave the ticks behind.
+    if (date instanceof DateTime && date.getTime() === new DateTime(date.ticks).getTime()) {
+      return date;
+    }
+    const ticks = (BigInt(date.getTime()) + 62135596800000n) * 10000n;
+    if (ticks < 0n || ticks > 3155378975999999999n) {
+      throw new RangeError("A date has to be in the years 1 to 9999");
+    }
+    return new DateTime(ticks);
+  }
+}
+
+function writeDateTime(w: WireWriter, value: Date): void {
+  const { ticks, kind } = DateTime.from(value);
+  w.uint64((BigInt(kind) << 62n) | ticks);
+}
+
+function readDateTime(r: WireReader): DateTime {
+  const bits = r.uint64();
+  return new DateTime(BigInt.asUintN(62, bits), Number(bits >> 62n));
+}
+
+/** How an attempt to sign in ended. */
+export const LoginStatus = {
+  /** The user is signed in now. */
+  Accepted: 0,
+  /** There is no such user, or the password is another one. */
+  WrongPassword: 1,
+  /** The user may not sign in any more. */
+  Banned: 2,
+} as const;
+/** How an attempt to sign in ended. */
+export type LoginStatus = (typeof LoginStatus)[keyof typeof LoginStatus];
+
+/**
+ * A message, sent by a client and then pushed to every other one.
+ *
  * ChatMessage: at least 22 bytes, opcode 0x1003.
  */
 export class ChatMessage {
@@ -212,32 +288,45 @@ export class ChatMessage {
   /** Size in bytes when every variable field is empty. */
   public static readonly MIN_SIZE: number = 22;
 
-  public header: PacketHeader = new PacketHeader();
-  public sender: string = "";
-  public text: string = "";
-  public sentAt: bigint = 0n;
+  public header: PacketHeader;
+  /** Name of the user who wrote it. */
+  public sender: string;
+  /** What the user wrote. */
+  public text: string;
+  /** When it was written, in UTC. */
+  public sentAt: Date;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<ChatMessage> = {}) {
+    this.header = init.header ?? new PacketHeader(ChatMessage.OPCODE);
+    this.sender = init.sender ?? "";
+    this.text = init.text ?? "";
+    this.sentAt = init.sentAt ?? new DateTime(0n, 0);
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(ChatMessage.MIN_SIZE);
     w.header(this.header);
     w.text(this.sender);
     w.text(this.text);
-    w.int64(this.sentAt);
+    writeDateTime(w, this.sentAt);
     return w.finish();
   }
 
   public static decode(raw: Uint8Array | ArrayBuffer): ChatMessage {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new ChatMessage();
-    pkt.header = r.header();
-    pkt.sender = r.text();
-    pkt.text = r.text();
-    pkt.sentAt = r.int64();
-    return pkt;
+    return new ChatMessage({
+      header: r.header(),
+      sender: r.text(),
+      text: r.text(),
+      sentAt: readDateTime(r),
+    });
   }
 }
 
 /**
+ * One message of the past.
+ *
  * HistoryItem: at least 27 bytes, opcode 0x1005.
  */
 export class HistoryItem {
@@ -245,19 +334,34 @@ export class HistoryItem {
   /** Size in bytes when every variable field is empty. */
   public static readonly MIN_SIZE: number = 27;
 
-  public header: PacketHeader = new PacketHeader();
-  public sender: string = "";
-  public text: string = "";
-  public sentAt: bigint = 0n;
-  public tags: string[] = [];
-  public isEndOfStream: boolean = false;
+  public header: PacketHeader;
+  /** Name of the user who wrote it. */
+  public sender: string;
+  /** What the user wrote. */
+  public text: string;
+  /** When it was written, in UTC. */
+  public sentAt: Date;
+  /** Topics of the message. */
+  public tags: string[];
+  /** Set by the host on the last item. */
+  public isEndOfStream: boolean;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<HistoryItem> = {}) {
+    this.header = init.header ?? new PacketHeader(HistoryItem.OPCODE);
+    this.sender = init.sender ?? "";
+    this.text = init.text ?? "";
+    this.sentAt = init.sentAt ?? new DateTime(0n, 0);
+    this.tags = init.tags ?? [];
+    this.isEndOfStream = init.isEndOfStream ?? false;
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(HistoryItem.MIN_SIZE);
     w.header(this.header);
     w.text(this.sender);
     w.text(this.text);
-    w.int64(this.sentAt);
+    writeDateTime(w, this.sentAt);
     w.sequence(this.tags, (item) => w.text(item));
     w.bool(this.isEndOfStream);
     return w.finish();
@@ -265,18 +369,20 @@ export class HistoryItem {
 
   public static decode(raw: Uint8Array | ArrayBuffer): HistoryItem {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new HistoryItem();
-    pkt.header = r.header();
-    pkt.sender = r.text();
-    pkt.text = r.text();
-    pkt.sentAt = r.int64();
-    pkt.tags = r.sequence(4, () => r.text());
-    pkt.isEndOfStream = r.bool();
-    return pkt;
+    return new HistoryItem({
+      header: r.header(),
+      sender: r.text(),
+      text: r.text(),
+      sentAt: readDateTime(r),
+      tags: r.sequence(4, () => r.text()),
+      isEndOfStream: r.bool(),
+    });
   }
 }
 
 /**
+ * Asks for old messages. Answered by a stream of HistoryItem.
+ *
  * HistoryQuery: at least 11 bytes, opcode 0x1004.
  */
 export class HistoryQuery {
@@ -284,29 +390,40 @@ export class HistoryQuery {
   /** Size in bytes when every variable field is empty. */
   public static readonly MIN_SIZE: number = 11;
 
-  public header: PacketHeader = new PacketHeader();
-  public limit: number = 0;
-  public before: bigint | null = null;
+  public header: PacketHeader;
+  /** Most messages to return. */
+  public limit: number;
+  /** Only messages older than this; null starts at the newest one. */
+  public before: Date | null;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<HistoryQuery> = {}) {
+    this.header = init.header ?? new PacketHeader(HistoryQuery.OPCODE);
+    this.limit = init.limit ?? 0;
+    this.before = init.before ?? null;
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(HistoryQuery.MIN_SIZE);
     w.header(this.header);
     w.int32(this.limit);
-    w.optional(this.before, (value) => w.int64(value));
+    w.optional(this.before, (value) => writeDateTime(w, value));
     return w.finish();
   }
 
   public static decode(raw: Uint8Array | ArrayBuffer): HistoryQuery {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new HistoryQuery();
-    pkt.header = r.header();
-    pkt.limit = r.int32();
-    pkt.before = r.optional(() => r.int64());
-    return pkt;
+    return new HistoryQuery({
+      header: r.header(),
+      limit: r.int32(),
+      before: r.optional(() => readDateTime(r)),
+    });
   }
 }
 
 /**
+ * Answers a LoginRequest.
+ *
  * LoginReply: 23 bytes, opcode 0x1002.
  */
 export class LoginReply {
@@ -314,29 +431,40 @@ export class LoginReply {
   /** Size in bytes. */
   public static readonly MIN_SIZE: number = 23;
 
-  public header: PacketHeader = new PacketHeader();
-  public accepted: boolean = false;
-  public userId: Uint8Array = new Uint8Array(16);
+  public header: PacketHeader;
+  /** Whether the user is signed in now, or why not. */
+  public status: LoginStatus;
+  /** Identifies the user from now on. Empty unless accepted. */
+  public userId: string;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<LoginReply> = {}) {
+    this.header = init.header ?? new PacketHeader(LoginReply.OPCODE);
+    this.status = init.status ?? LoginStatus.Accepted;
+    this.userId = init.userId ?? "00000000-0000-0000-0000-000000000000";
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(LoginReply.MIN_SIZE);
     w.header(this.header);
-    w.bool(this.accepted);
-    w.fixed(this.userId, 16);
+    w.uint8(this.status);
+    writeGuid(w, this.userId);
     return w.finish();
   }
 
   public static decode(raw: Uint8Array | ArrayBuffer): LoginReply {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new LoginReply();
-    pkt.header = r.header();
-    pkt.accepted = r.bool();
-    pkt.userId = r.fixed(16);
-    return pkt;
+    return new LoginReply({
+      header: r.header(),
+      status: r.uint8() as LoginStatus,
+      userId: readGuid(r),
+    });
   }
 }
 
 /**
+ * Signs a user in. Answered by a LoginReply.
+ *
  * LoginRequest: at least 14 bytes, opcode 0x1001.
  */
 export class LoginRequest {
@@ -344,9 +472,18 @@ export class LoginRequest {
   /** Size in bytes when every variable field is empty. */
   public static readonly MIN_SIZE: number = 14;
 
-  public header: PacketHeader = new PacketHeader();
-  public user: string = "";
-  public password: string = "";
+  public header: PacketHeader;
+  /** Name of the user. */
+  public user: string;
+  /** Secret of the user. */
+  public password: string;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<LoginRequest> = {}) {
+    this.header = init.header ?? new PacketHeader(LoginRequest.OPCODE);
+    this.user = init.user ?? "";
+    this.password = init.password ?? "";
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(LoginRequest.MIN_SIZE);
@@ -358,15 +495,17 @@ export class LoginRequest {
 
   public static decode(raw: Uint8Array | ArrayBuffer): LoginRequest {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new LoginRequest();
-    pkt.header = r.header();
-    pkt.user = r.text();
-    pkt.password = r.text();
-    return pkt;
+    return new LoginRequest({
+      header: r.header(),
+      user: r.text(),
+      password: r.text(),
+    });
   }
 }
 
 /**
+ * A packet of fixed size, as a microcontroller would send it.
+ *
  * SensorReading: 16 bytes, opcode 0x1006.
  */
 export class SensorReading {
@@ -374,10 +513,21 @@ export class SensorReading {
   /** Size in bytes. */
   public static readonly MIN_SIZE: number = 16;
 
-  public header: PacketHeader = new PacketHeader();
-  public deviceId: number = 0;
-  public temperature: number = 0;
-  public batteryMillivolts: number = 0;
+  public header: PacketHeader;
+  /** Identifies the device. */
+  public deviceId: number;
+  /** Degrees Celsius. */
+  public temperature: number;
+  /** Voltage of the battery. */
+  public batteryMillivolts: number;
+
+  /** Starts with the given properties; all others are zero, empty or null. */
+  constructor(init: PacketInit<SensorReading> = {}) {
+    this.header = init.header ?? new PacketHeader(SensorReading.OPCODE);
+    this.deviceId = init.deviceId ?? 0;
+    this.temperature = init.temperature ?? 0;
+    this.batteryMillivolts = init.batteryMillivolts ?? 0;
+  }
 
   public encode(): Uint8Array {
     const w = new WireWriter(SensorReading.MIN_SIZE);
@@ -390,11 +540,11 @@ export class SensorReading {
 
   public static decode(raw: Uint8Array | ArrayBuffer): SensorReading {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    const pkt = new SensorReading();
-    pkt.header = r.header();
-    pkt.deviceId = r.uint32();
-    pkt.temperature = r.float32();
-    pkt.batteryMillivolts = r.uint16();
-    return pkt;
+    return new SensorReading({
+      header: r.header(),
+      deviceId: r.uint32(),
+      temperature: r.float32(),
+      batteryMillivolts: r.uint16(),
+    });
   }
 }

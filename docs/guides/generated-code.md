@@ -45,6 +45,7 @@ void read_packet(const uint8_t *data, size_t size)
 }
 ```
 
+- **Size**: `<packet>_size` tells how many bytes a packet needs.
 - **Memory**: reading a packet with text or arrays allocates. Release it with `<packet>_free`, which exists only for such
   packets. After a failure there is nothing to release.
 - **Layout**: structs have the layout of the platform. Never cast a buffer to one.
@@ -72,7 +73,8 @@ pub fn read_packet(data: &[u8]) -> Result<Option<String>, PacketError> {
 }
 ```
 
-The module works without `std`.
+The module works without `std`. Leave `packets_client.rs` out: only that one needs the client. `packets_client.c` and
+`packets_client.h` are the same for C.
 
 ## TypeScript
 
@@ -80,9 +82,7 @@ The module works without `std`.
 import { ChatMessage, PacketHeader } from './packets.js';
 
 export function writeChat(text: string): Uint8Array {
-  const chat = new ChatMessage();
-  chat.text = text;
-  return chat.encode();
+  return new ChatMessage({ text, sentAt: new Date() }).encode();
 }
 
 export function readPacket(data: Uint8Array): string | undefined {
