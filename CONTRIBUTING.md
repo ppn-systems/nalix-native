@@ -52,16 +52,25 @@ A change to a session also has to pass the [interop tests](tests/README.md).
 
 ## Releases
 
-For maintainers. Set the version in the project and its changelog, merge, then push a tag:
+For maintainers. Everything is released together, under one version.
 
-| Tag | Releases |
-| :--- | :--- |
-| `v*` | Everything |
-| `native-v*` | The library for C, and the crate; the tag has to match `clients/native/Cargo.toml` |
-| `nxproto-v*` | The `nxproto` programs |
+1. Every commit on `main` updates the draft of the next version on the
+   [releases](https://github.com/ppn-systems/nalix-native/releases) page: the notes, the `nxproto` programs and the libraries
+   for C, tried on each platform. A file is there as soon as it is built.
+2. **Publish the draft.** That creates the tag, and the packages go to npm and crates.io. Files that are still being built,
+   often those for macOS, are added to the published release.
+3. Set the next version, with a new section in the changelogs:
 
-The npm package follows a published GitHub release named `v*` or `ts-v*`. The secrets `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`
-allow publishing to crates.io and npm; without one, that step is left out with a warning.
+   ```bash
+   scripts/version.py 1.2.3
+   ```
+
+As long as the version stays one that is released, commits on `main` are tested and nothing more. The secrets `NPM_TOKEN` and
+`CARGO_REGISTRY_TOKEN` allow publishing to the registries. Where one is missing that step ends with a warning; run the
+workflow *Publish* with the tag once it is there.
+
+The CI runs only what a change can affect. `python3 .github/scripts/ci_plan.py` prints the parts, and a new folder has to be
+added there. `CI OK` is the check that a pull request needs.
 
 ## Pull requests
 

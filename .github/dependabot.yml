@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # The workflows name actions by commit; this keeps them current.
+  - package-ecosystem: github-actions
+    directories: [ "/", "/.github/actions/save-pass" ]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: [ "*" ]

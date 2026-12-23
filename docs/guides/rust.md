@@ -5,7 +5,7 @@ How to use the crate [`nalix-native`](../../clients/native), whose library is na
 
 ```toml
 [dependencies]
-nalix-native = "0.2"
+nalix-native = "0.3"
 ```
 
 ## Sessions

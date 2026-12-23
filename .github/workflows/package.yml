@@ -1,0 +1,126 @@
+name: Package
+
+# Builds one product for one kind of runner, tries it, and adds it to the release `tag` if there is one. Called by
+# release.yml, which gets the values from release_plan.py.
+on:
+  workflow_call:
+    inputs:
+      product:
+        required: true
+        type: string
+      name:
+        required: true
+        type: string
+      os:
+        required: true
+        type: string
+      container:
+        required: false
+        type: string
+      targets:
+        description: Pairs of a platform and the name the compiler has for it, such as win-x64=x86_64-pc-windows-msvc
+        required: true
+        type: string
+      tag:
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ${{ inputs.os }}
+    container: ${{ inputs.container }}
+    timeout-minutes: 30
+    env:
+      TARGETS: ${{ inputs.targets }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Build and try the library
+      if: inputs.product == 'libnalix'
+      run: |
+        if ! command -v rustup > /dev/null; then
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        python="$(command -v python3 || command -v python)"
+        for pair in $TARGETS; do
+          platform="${pair%%=*}" target="${pair#*=}"
+          rustup target add "$target"
+          "$python" scripts/package-native.py "$target" "$platform" dist
+          (
+            if [ "$RUNNER_OS" = Windows ]; then export CC=clang CXX=clang++; fi
+            if [ "$platform" = osx-x64 ]; then export CFLAGS="-arch x86_64"; fi
+            clients/native/tests/c/run.sh "dist/libnalix-$platform"
+          )
+        done
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      if: inputs.product == 'nxproto'
+      with:
+        dotnet-version: 10.0.x
+    - name: Build and try the program
+      if: inputs.product == 'nxproto'
+      run: |
+        mkdir dist
+        python="$(command -v python3 || command -v python)"
+        dotnet restore examples/contracts/Chat.Contracts.csproj
+        for pair in $TARGETS; do
+          platform="${pair%%=*}"
+          dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r "${pair#*=}" -o "build/$platform"
+          "build/$platform/nxproto" examples/contracts/Chat.Contracts.csproj --ts "build/try-$platform"
+          # Python is on every runner; unlike PowerShell it keeps the permission to run the file.
+          "$python" - "$platform" <<'PY'
+        import pathlib, sys, zipfile
+        platform = sys.argv[1]
+        program = pathlib.Path("build", platform, "nxproto.exe" if platform.startswith("win") else "nxproto")
+        with zipfile.ZipFile(f"dist/nxproto-{platform}.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            archive.write(program, program.name)
+        PY
+        done
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.product }}-${{ inputs.name }}
+        path: dist/*.zip
+        if-no-files-found: error
+        retention-days: 7
+
+  # Apart from the build, which runs code of others and gets no permission to write.
+  upload:
+    name: Upload
+    needs: build
+    if: inputs.tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.product }}-${{ inputs.name }}
+        path: files
+    - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: files/*.zip
+    - name: Add to the release
+      run: |
+        commit="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+        if [ "$commit" != "$GITHUB_SHA" ]; then
+          echo "::notice::$TAG is made from $commit by now, whose run adds this package."
+          exit 0
+        fi
+        gh release upload "$TAG" files/*.zip --clobber

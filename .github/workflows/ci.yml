@@ -1,0 +1,298 @@
+name: CI
+
+# The only entry point for tests, and the start of a release. Mark only `CI OK` as a required check.
+#
+# `plan` leaves out what a change cannot affect (.github/scripts/ci_plan.py). On main, a version that is not released yet
+# then goes on to release.yml, which puts everything that is to be released into a draft. publish.yml follows when
+# someone publishes that draft. "Run workflow" runs every shard.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+# A pull request only needs its newest run. Every commit on main is tested to the end.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the caches that say what passed
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      native: ${{ steps.plan.outputs.native }}
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Decide what has to run
+      id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CI_FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+        # A fork may only skip what main has verified.
+        CI_TRUST_OWN_REF: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      run: python3 .github/scripts/ci_plan.py
+    - name: Decide whether there is something to release
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        version="$(python3 scripts/version.py)"
+        release=false
+        if [ "$GITHUB_REF" = refs/heads/main ]; then
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+          if grep -qxF "v$version" <<< "$published"; then
+            echo "v$version is released. For the next release run scripts/version.py <version>." >> "$GITHUB_STEP_SUMMARY"
+          else
+            release=true
+            echo "Goes into the draft of v$version." >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  native:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.native != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.native) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/native
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up Rust
+      run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt && rustup default stable
+    - name: Lint
+      if: matrix.name == 'native-linux'
+      run: cargo fmt --check && cargo clippy --all-targets -- -D warnings
+    - name: Test
+      run: cargo test
+    - name: C ABI
+      if: runner.os != 'Windows'
+      run: tests/c/run.sh
+    - name: Generated Rust code
+      if: matrix.name == 'native-linux'
+      run: cargo test --manifest-path ../../examples/rust/Cargo.toml
+    # Here and not in a job of its own, because runners with macOS are scarce.
+    - name: Build for iOS
+      if: runner.os == 'macOS'
+      run: rustup target add aarch64-apple-ios && cargo build --release --target aarch64-apple-ios
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ matrix.key }}
+
+  android:
+    name: android
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Build
+      working-directory: clients/native
+      run: |
+        rustup toolchain install stable --profile minimal --no-self-update --target aarch64-linux-android && rustup default stable
+        bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang"
+        export AR_aarch64_linux_android="$bin/llvm-ar"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android24-clang"
+        cargo build --release --target aarch64-linux-android
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).android }}
+
+  interop:
+    name: interop
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).interop
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 10.0.x
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Rust
+      working-directory: clients/native
+      run: ../../tests/with-interop-host.sh cargo test --test interop
+    - name: C
+      working-directory: clients/native
+      run: ../../tests/with-interop-host.sh tests/c/run.sh
+    - name: TypeScript
+      working-directory: clients/ts
+      run: npm ci && ../../tests/with-interop-host.sh npm test
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).interop }}
+
+  typescript:
+    name: typescript
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).typescript
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Test
+      working-directory: clients/ts
+      run: npm ci && npm test
+    - name: Build and load the package that is published
+      working-directory: clients/ts
+      run: |
+        mkdir "$RUNNER_TEMP/package"
+        npm pack --silent --pack-destination "$RUNNER_TEMP/package"
+        cd "$RUNNER_TEMP/package"
+        npm install --silent ./*.tgz
+        node --input-type=module --eval "import { NalixClient } from '@ppnsys/nalix-sdk'; new NalixClient({ url: 'wss://example.com' });"
+    - name: Generated TypeScript code
+      working-directory: examples/ts
+      run: npm ci && npm test
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).typescript }}
+
+  nxproto:
+    name: nxproto
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).nxproto
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 10.0.x
+    # The conformance tests run generated code: TypeScript on Node.js, C with gcc and Rust with rustc.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Test
+      run: |
+        dotnet build nxproto/NxProto.slnx -c Release
+        dotnet test nxproto/NxProto.slnx -c Release --no-build
+    - name: Build the native program
+      run: dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r linux-x64 -o "$RUNNER_TEMP/nxproto"
+    # Native code leaves out what the compiler believes to be unused, so its output has to be compared.
+    - name: Compare the native program with the tested one
+      run: |
+        contracts=nxproto/tests/NxProto.Tests.Contracts
+        for source in "$contracts/NxProto.Tests.Contracts.csproj" "$contracts/bin/Release/net10.0/NxProto.Tests.Contracts.dll"; do
+          for tool in "$RUNNER_TEMP/nxproto/nxproto" "dotnet nxproto/src/NxProto/bin/Release/net10.0/nxproto.dll"; do
+            out="$RUNNER_TEMP/out-$(basename "${tool%% *}")"
+            $tool "$source" --c "$out/c" --rust "$out/rust" --ts "$out/ts"
+          done
+          diff -r "$RUNNER_TEMP/out-nxproto" "$RUNNER_TEMP/out-dotnet"
+        done
+    - name: Check that generated code is up to date
+      run: |
+        NXPROTO="$RUNNER_TEMP/nxproto/nxproto" scripts/generate-code.sh
+        git add --intent-to-add .
+        git diff --exit-code
+    - name: Generated C code
+      run: |
+        gcc -Wall -Wextra -Werror -Iexamples/c/include examples/c/src/packets.c examples/c/tests/packets_test.c -o "$RUNNER_TEMP/packets_test"
+        "$RUNNER_TEMP/packets_test"
+        gcc -Wall -Wextra -Werror -Iexamples/c/include -Iclients/native/include -fsyntax-only examples/c/src/packets_client.c
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).nxproto }}
+
+  lint:
+    name: lint
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Check the workflows
+      run: |
+        version=1.7.12
+        curl -sSfL "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_amd64.tar.gz" -o "$RUNNER_TEMP/actionlint.tar.gz"
+        echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+        "$RUNNER_TEMP/actionlint" -color
+        shellcheck scripts/*.sh tests/*.sh clients/native/tests/c/run.sh
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).lint }}
+
+  # Builds what is released, once everything else passed. Only a run on main puts it into the draft.
+  release:
+    name: Release
+    needs: [ plan, native, android, interop, typescript, nxproto, lint ]
+    if: >-
+      !cancelled() && !failure() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.release == 'true' || (github.ref != 'refs/heads/main' && fromJSON(needs.plan.outputs.run).packages))
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      draft: ${{ needs.plan.outputs.release == 'true' }}
+
+  ci-ok:
+    name: CI OK
+    needs: [ plan, native, android, interop, typescript, nxproto, lint, release ]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Check that every job passed or was left out
+      env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: |
+        echo "$RESULTS"
+        for result in $RESULTS; do
+          case "$result" in success | skipped) ;; *) exit 1 ;; esac
+        done
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: needs.release.result == 'success' && fromJSON(needs.plan.outputs.run).packages
+      with:
+        persist-credentials: false
+    - uses: ./.github/actions/save-pass
+      if: needs.release.result == 'success' && fromJSON(needs.plan.outputs.run).packages
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).packages }}

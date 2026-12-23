@@ -1,0 +1,108 @@
+name: Release
+
+# Builds and tries everything a release contains. With `draft`, the notes go into the draft of the release on GitHub first,
+# and then every package as soon as it is built: a platform that takes long or fails holds nothing up. The draft can be
+# published at any time, and what is still being built follows. Called by ci.yml.
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      draft:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  crate:
+    name: crate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Check that it can be published
+      working-directory: clients/native
+      run: cargo publish --locked --dry-run
+
+  prepare:
+    name: Prepare v${{ inputs.version }}
+    needs: crate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-draft-${{ inputs.draft && 'main' || github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      packages: ${{ steps.draft.outputs.packages || steps.all.outputs.packages }}
+      tag: ${{ steps.notes.outputs.tag_name }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Build everything
+      id: all
+      if: '!inputs.draft'
+      run: python3 .github/scripts/release_plan.py packages
+    - name: Look at the draft
+      id: before
+      if: inputs.draft
+      run: |
+        head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+        if [ "$head" != "$GITHUB_SHA" ]; then
+          echo "::notice::main is at $head by now, whose run updates the draft."
+          echo 'packages=[]' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "drafts=$(python3 .github/scripts/release_plan.py drafts)" >> "$GITHUB_OUTPUT"
+    - name: Write the notes
+      id: notes
+      if: steps.before.outputs.drafts
+      uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
+      with:
+        version: ${{ inputs.version }}
+        tag: v${{ inputs.version }}
+        name: v${{ inputs.version }}
+        # Publishing the draft tags exactly this commit.
+        commitish: ${{ github.sha }}
+    - name: Find what the draft does not have
+      id: draft
+      if: steps.before.outputs.drafts
+      env:
+        ID: ${{ steps.notes.outputs.id }}
+        URL: ${{ steps.notes.outputs.html_url }}
+        DRAFTS: ${{ steps.before.outputs.drafts }}
+      run: |
+        python3 .github/scripts/release_plan.py packages "$ID" "$DRAFTS"
+        echo "The draft: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    name: ${{ matrix.product }} ${{ matrix.name }}
+    needs: prepare
+    if: needs.prepare.outputs.packages && needs.prepare.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.packages) }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/package.yml
+    with:
+      product: ${{ matrix.product }}
+      name: ${{ matrix.name }}
+      os: ${{ matrix.os }}
+      container: ${{ matrix.container }}
+      targets: ${{ matrix.targets }}
+      tag: ${{ needs.prepare.outputs.tag }}
