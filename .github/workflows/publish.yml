@@ -1,14 +1,14 @@
 name: Publish
 
-# Follows a release that someone published on GitHub: npm and crates.io. Publishing again is harmless, so after a failure
-# or a missing secret run it by hand with the tag.
+# Sends the packages to npm and crates.io. Follows a release that someone published on GitHub, or runs by hand with the tag
+# of a release or a draft. Publishing again is harmless: a version that is there already is left alone.
 on:
   release:
     types: [ published ]
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of a published release, such as v1.2.3
+        description: Tag of a release or of its draft, such as v1.2.3
         required: true
 
 concurrency:
@@ -26,12 +26,34 @@ jobs:
     name: Check the tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write # to see drafts
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
     steps:
+    - name: Find the commit of the release
+      id: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        release="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -c --arg tag "$TAG" 'map(select(.tag_name == $tag)) | first // empty')"
+        if [ -z "$release" ]; then
+          echo "::error::There is neither a release nor a draft $TAG."
+          exit 1
+        fi
+        # A draft has no tag yet, but it names the commit that publishing it will tag.
+        if [ "$(jq .draft <<< "$release")" = true ]; then
+          ref="$(jq -r .target_commitish <<< "$release")"
+          echo "::warning::$TAG is still a draft. Publish it before the next commit on main, which would move it."
+        else
+          ref="tags/$TAG"
+        fi
+        commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: refs/tags/${{ env.TAG }}
+        ref: ${{ steps.release.outputs.commit }}
         persist-credentials: false
     - id: version
       run: |
@@ -50,7 +72,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: refs/tags/${{ env.TAG }}
+        ref: ${{ needs.check.outputs.commit }}
         persist-credentials: false
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
@@ -80,7 +102,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: refs/tags/${{ env.TAG }}
+        ref: ${{ needs.check.outputs.commit }}
         persist-credentials: false
     - name: Publish
       working-directory: clients/native
