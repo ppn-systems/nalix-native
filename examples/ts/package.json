@@ -1,7 +1,7 @@
 {
-  "name": "nalix-protocol-ts-example",
+  "name": "chat-contracts",
   "version": "0.1.0",
-  "description": "Generated TypeScript codecs and serialization verification for Nalix binary protocol",
+  "description": "TypeScript codecs that NxProto generated from examples/contracts",
   "private": true,
   "type": "module",
   "scripts": {

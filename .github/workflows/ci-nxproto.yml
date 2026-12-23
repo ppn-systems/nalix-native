@@ -1,15 +1,29 @@
-name: CI NXProto Tool (.NET)
+name: CI NxProto Tool (.NET)
 
 on:
   push:
     branches: [ main, master ]
     paths:
       - 'nxproto/**'
+      - 'scripts/**'
+      - 'examples/**'
+      - 'tests/Nalix.InteropHost/**'
+      - 'clients/*/tests/packets/**'
+      - 'clients/native/tests/c/packets/**'
+      - 'clients/native/include/**'
+      - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   pull_request:
     branches: [ main, master ]
     paths:
       - 'nxproto/**'
+      - 'scripts/**'
+      - 'examples/**'
+      - 'tests/Nalix.InteropHost/**'
+      - 'clients/*/tests/packets/**'
+      - 'clients/native/tests/c/packets/**'
+      - 'clients/native/include/**'
+      - 'Directory.Build.props'
       - '.github/workflows/ci-nxproto.yml'
   workflow_dispatch:
 
@@ -22,8 +36,9 @@ permissions:
 
 jobs:
   test-nxproto:
-    name: Build & Verify NXProto (.NET 10)
+    name: Build & Verify NxProto (.NET 10)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout Repository
@@ -34,11 +49,38 @@ jobs:
       with:
         dotnet-version: '10.0.x'
 
+    # The conformance tests run generated code: TypeScript on Node.js, C with gcc and Rust with rustc from the image.
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
     - name: Restore Dependencies
-      run: dotnet restore nxproto/NXProto.slnx
+      run: dotnet restore nxproto/NxProto.slnx
 
     - name: Build Solution
-      run: dotnet build nxproto/NXProto.slnx -c Release --no-restore
+      run: dotnet build nxproto/NxProto.slnx -c Release --no-restore
 
-    - name: Run Tests (All 4 Projects)
-      run: dotnet test nxproto/NXProto.slnx -c Release --no-build --verbosity normal
+    - name: Run Tests
+      run: dotnet test nxproto/NxProto.slnx -c Release --no-build --verbosity normal
+
+    - name: Build the Native Program
+      run: dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r linux-x64 -o "$RUNNER_TEMP/nxproto"
+
+    # Native code leaves out what the compiler believes to be unused, so its output has to be compared.
+    - name: Compare the Native Program with the Tested One
+      run: |
+        contracts=nxproto/tests/NxProto.Tests.Contracts
+        for source in "$contracts/NxProto.Tests.Contracts.csproj" "$contracts/bin/Release/net10.0/NxProto.Tests.Contracts.dll"; do
+          for tool in "$RUNNER_TEMP/nxproto/nxproto" "dotnet nxproto/src/NxProto/bin/Release/net10.0/nxproto.dll"; do
+            out="$RUNNER_TEMP/out-$(basename "${tool%% *}")"
+            $tool "$source" --c "$out/c" --rust "$out/rust" --ts "$out/ts"
+          done
+          diff -r "$RUNNER_TEMP/out-nxproto" "$RUNNER_TEMP/out-dotnet"
+        done
+
+    - name: Check that Generated Code is Up to Date
+      run: |
+        NXPROTO="$RUNNER_TEMP/nxproto/nxproto" scripts/generate-code.sh
+        git add --intent-to-add .
+        git diff --exit-code

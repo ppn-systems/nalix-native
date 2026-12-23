@@ -6,8 +6,8 @@ import {
   LZ4_BLOCK_HEADER_SIZE,
   lz4DecodeBlock,
   lz4EncodeBlock,
-} from '../src/compression.js';
-import { NalixStatus, StatusCode } from '../src/status.js';
+} from '../src/index.js';
+import { NalixStatus, StatusCode } from '../src/index.js';
 import { GOLDEN_TEXT_3343, GOLDEN_RANDOM_600, GOLDEN_MIXED_4096 } from './lz4_golden.generated.js';
 
 // ---------------------------------------------------------------------------
@@ -87,8 +87,8 @@ function assertStatus(code: StatusCode) {
 
 // ---------------------------------------------------------------------------
 // Golden vectors: frames produced by the reference LZ4 encoder (LZ4_compress_default,
-// the same library and header layout as clients/c/src/compression.c). The hex lives in
-// lz4_golden.generated.ts; tests/golden/lz4_golden_gen.c regenerates it.
+// built by tests/golden/lz4_golden_gen.c). The hex lives in
+// lz4_golden.generated.ts.
 // ---------------------------------------------------------------------------
 
 test('golden: text-3343 frame from the reference encoder decodes to the exact bytes', () => {
@@ -268,10 +268,10 @@ test('rejects out-of-range OriginalLength with INVALID_ARGUMENT', () => {
 });
 
 test('rejects implausible expansion before allocating the output', () => {
-  // 60 MiB claimed from a 20-byte block: impossible for LZ4 (max ~255:1).
+  // 200 KiB claimed from a 20-byte block: impossible for LZ4 (max ~255:1).
   const tiny = literalOnlyBlock(new Uint8Array(12));
   assert.throws(
-    () => FrameCompression.decompress(frameOf(60 * 1024 * 1024, tiny)),
+    () => FrameCompression.decompress(frameOf(200 * 1024, tiny)),
     assertStatus(StatusCode.DATA_LOSS)
   );
 });

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<AssemblyName>nxproto</AssemblyName>
+		<RootNamespace>NxProto</RootNamespace>
+		<PublishAot>true</PublishAot>
+		<!-- About parts of the C# compiler that reading contracts does not use. Warnings about our own code stay errors. -->
+		<WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3000</WarningsNotAsErrors>
+		<!-- The program is downloaded far more often than debugged: leave out all it does not need. -->
+		<OptimizationPreference>Size</OptimizationPreference>
+		<IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+		<StackTraceSupport>false</StackTraceSupport>
+		<EventSourceSupport>false</EventSourceSupport>
+		<!-- Without this, the documentation comments of the compiler bring an HTTP client and OpenSSL along. -->
+		<XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+		<CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+		<InvariantGlobalization>true</InvariantGlobalization>
+		<SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+		<Version>0.2.0</Version>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.3.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="NxProto.Tests" />
+	</ItemGroup>
+
+</Project>

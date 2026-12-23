@@ -2,6 +2,60 @@
 
 All notable changes to `@ppnsys/nalix-sdk` are listed here. Earlier history is in the git log.
 
+## 0.3.0 - 2026-12-22
+
+Targets **Nalix 14.4.5** (previously 14.4.1).
+
+### Breaking
+
+- **Session resume needs a Nalix 14.4.4+ host.** The server's resume proof is now labelled
+  (`HMAC-Keccak256(secret, "nalix.resume.response" || token || window)`), so a request proof reflected by an attacker
+  no longer verifies. Against an older host, `resumeSession()` throws `UNAUTHENTICATED` and `connectWithResume()`
+  falls back to a full handshake. The request proof is unchanged.
+- `verifyResumeResponseProof()` checks the labelled proof; `computeResumeResponseProof()` creates it.
+- A handshake that fails before the key switch (timeout, wrong server key) now leaves the previous session untouched
+  and resumable, as in the C# SDK. A failure after the switch still leaves no key installed.
+- `send()` / `request()` no longer modify the `Packet` they are given. `request()` rejects instead of throwing
+  synchronously.
+
+### Changed
+
+- The package is half the size (60 kB unpacked): no source maps, and no comments in the JavaScript. The types keep theirs.
+
+### Added
+
+- **Packet classes**: the classes NxProto generates work in `send`, `request`, `on` and `once`, typed and without opcodes.
+- **Streams**: `stream`, `collectStream` and `requestWithStreams` for requests that many packets answer.
+- **Pushes without callbacks**: `channel` and `waitFor`.
+- **`tryRequest`** returns failures as values, and everything that waits takes an `AbortSignal`.
+- **Request retries** (`RequestOptions`): `retryCount`, `retryDelayMs`, `deadlineMs`, `retryOnRejection`,
+  `maxRetryAfterMs`. All off by default. Every attempt keeps the sequence ID.
+- **Server retry hints:** a rejected request exposes `details.retryAfterMs` and `details.credit`. A FAIL directive with
+  opcode 0 ("not stated") now matches by sequence ID.
+- **`updateCipher(suite)`** switches a running session between ChaCha20-Poly1305 and Salsa20-Poly1305.
+- **TOFU pinning:** a key trusted on first use is pinned for the session; `onServerKeyTrusted` hands it out for storage.
+- **`waitUntilReady()` / `onReady()`**, and the `onResumed` / `onReauthenticate` hooks that run after an automatic
+  reconnect, before the session counts as ready. Requests made while reconnecting wait for the recovery.
+- **Keep-alive** options `heartbeatTimeoutMs` and `heartbeatMissThreshold`: the connection is dropped after 3 missed
+  PONGs in a row. Reconnect backoff has a cap (`maxReconnectDelayMs`) and +/-20% jitter.
+
+### Fixed
+
+- Payloads above 256 KiB are sent uncompressed. Hosts silently drop a compressed frame that inflates past that limit, so
+  such requests ran into their timeout.
+- Replies the server encrypted just before it read a `rekey()` no longer fail with an authentication error: the previous
+  key still decrypts them, until the first frame under the new key.
+- `disconnect()` during a resume no longer reopens the connection for a fallback handshake.
+- `disconnect()` while connecting rejects `connect()` at once and the late open is ignored.
+- A drop during an automatic reconnect no longer schedules two attempts.
+- Sending the same `Packet` object twice no longer encrypts it twice.
+- Envelope sequence number 0 is always refused. Invalid server times are refused by `syncTime()`.
+
+### Structure
+
+- One package; folders mirror the .NET projects: `abstractions`, `environment`, `codec`, `sdk`. A test enforces that
+  imports only point in that direction. The package root exports what it did before.
+
 ## 0.2.0 - 2026-11-26
 
 Targets **Nalix 14.4.1** (previously 14.3.9). Ports the client-relevant protocol changes of Nalix 14.3.10, 14.4.0

@@ -15,7 +15,7 @@ import {
   NalixStatus,
   encodeResumePayload,
   decodeResumePayload,
-  computeResumeProof,
+  computeResumeResponseProof,
   verifyResumeResponseProof,
   hasResumeState,
   HandshakeX25519,
@@ -101,7 +101,7 @@ test('SessionResume: Proof computation and sliding time-window verification', ()
   const secret = new Uint8Array(32).fill(0x77);
   const token = 123456789n;
 
-  const proof = computeResumeProof(secret, token);
+  const proof = computeResumeResponseProof(secret, token);
   assert.equal(proof.length, 32);
 
   // Verification succeeds against current window
@@ -134,7 +134,7 @@ test('SessionResume: resumeSession succeeds on server NONE response and proof ma
   assert.equal(outbound.header.opcode, ProtocolOpCode.SESSION_SIGNAL);
 
   // Server generates valid response proof
-  const serverProof = computeResumeProof(secret, token);
+  const serverProof = computeResumeResponseProof(secret, token);
   const responsePayload = encodeResumePayload(
     SessionResumeStage.RESPONSE,
     token,

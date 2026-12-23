@@ -1,4 +1,4 @@
-name: CD Release NXProto Tool
+name: CD Release NxProto Tool
 
 on:
   # Tag push only: publishing a GitHub release also pushes its tag, so listening to
@@ -29,8 +29,14 @@ jobs:
           - os: ubuntu-latest
             rid: linux-x64
             binary_name: nxproto
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            binary_name: nxproto
           - os: macos-latest
             rid: osx-x64
+            binary_name: nxproto
+          - os: macos-latest
+            rid: osx-arm64
             binary_name: nxproto
 
     steps:
@@ -42,20 +48,24 @@ jobs:
       with:
         dotnet-version: '10.0.x'
 
-    - name: Publish Single File Binary
+    - name: Publish Native Binary
       run: |
-        dotnet publish nxproto/src/NXProto.Cli/NXProto.Cli.csproj -c Release -r ${{ matrix.rid }} -p:PublishSingleFile=true -p:PublishTrimmed=false --self-contained true -o ./dist/${{ matrix.rid }}
+        dotnet publish nxproto/src/NxProto/NxProto.csproj -c Release -r ${{ matrix.rid }} -o ./dist/${{ matrix.rid }}
+
+    - name: Try the Binary
+      run: |
+        dotnet restore examples/contracts/Chat.Contracts.csproj
+        ./dist/${{ matrix.rid }}/${{ matrix.binary_name }} examples/contracts/Chat.Contracts.csproj --ts ./try
 
     - name: Zip Binary (Windows)
       if: matrix.os == 'windows-latest'
       run: |
-        Compress-Archive -Path ./dist/${{ matrix.rid }}/* -DestinationPath ./nxproto-${{ matrix.rid }}.zip
+        Compress-Archive -CompressionLevel Optimal -Path ./dist/${{ matrix.rid }}/${{ matrix.binary_name }} -DestinationPath ./nxproto-${{ matrix.rid }}.zip
 
     - name: Zip Binary (Unix)
       if: matrix.os != 'windows-latest'
       run: |
-        chmod +x ./dist/${{ matrix.rid }}/${{ matrix.binary_name }}
-        zip -j nxproto-${{ matrix.rid }}.zip ./dist/${{ matrix.rid }}/${{ matrix.binary_name }}
+        zip -9 -j nxproto-${{ matrix.rid }}.zip ./dist/${{ matrix.rid }}/${{ matrix.binary_name }}
 
     - name: Upload Binary Artifact
       uses: actions/upload-artifact@v4
@@ -67,6 +77,10 @@ jobs:
     name: Create GitHub Release
     needs: build-binaries
     runs-on: ubuntu-latest
+    # Shared with the other workflows that a tag starts, so that they do not create the release twice.
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
     steps:
     - name: Download Artifacts
       uses: actions/download-artifact@v4
