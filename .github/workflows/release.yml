@@ -57,10 +57,18 @@ jobs:
     - name: Look at the draft
       id: before
       if: inputs.draft
+      env:
+        TAG: v${{ inputs.version }}
       run: |
         head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
         if [ "$head" != "$GITHUB_SHA" ]; then
           echo "::notice::main is at $head by now, whose run updates the draft."
+          echo 'packages=[]' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # Someone may have published the draft while the tests ran. Another one with the same tag must not follow.
+        if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2> /dev/null; then # finds no drafts
+          echo "::notice::$TAG is published by now."
           echo 'packages=[]' >> "$GITHUB_OUTPUT"
           exit 0
         fi
