@@ -56,8 +56,9 @@ For maintainers. Everything is released together, under one version.
 
 1. Every commit on `main` updates the draft of the next version on the
    [releases](https://github.com/ppn-systems/nalix-native/releases) page: the notes, the `nxproto` programs and the libraries
-   for C, built from that commit and tried on each platform.
-2. **Publish the draft.** That creates the tag, and the packages go to npm and crates.io.
+   for C, tried on each platform. A file is there as soon as it is built.
+2. **Publish the draft.** That creates the tag, and the packages go to npm and crates.io. Files that are still being built,
+   often those for macOS, are added to the published release.
 3. Set the next version, with a new section in the changelogs:
 
    ```bash
