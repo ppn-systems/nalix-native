@@ -11,7 +11,7 @@ import { computeResumeProof, verifyResumeResponseProof } from '../../../codec/se
 import {
   ConnectWithResumeOptions,
   ConnectWithResumeResult,
-  ISecureChannel,
+  INegotiationChannel,
   ITransportSession,
   ResumeOptions,
 } from '../i-transport-session.js';
@@ -29,7 +29,7 @@ export function hasResumeState(state: SessionState): boolean {
  * Returns NONE on success, otherwise why the resume did not happen. Throws UNAUTHENTICATED when the server's proof
  * does not verify, because then the peer does not hold the session key.
  */
-export async function resumeSession(channel: ISecureChannel, options?: ResumeOptions): Promise<ProtocolReason> {
+export async function resumeSession(channel: INegotiationChannel, options?: ResumeOptions): Promise<ProtocolReason> {
   if (!channel.isConnected) {
     throw new NalixStatus(StatusCode.FAILED_PRECONDITION, 'Session must be connected to perform resume.');
   }

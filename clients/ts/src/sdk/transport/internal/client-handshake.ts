@@ -7,7 +7,7 @@ import { decodePowChallenge, encodePowProof } from '../../../codec/protocol-fram
 import { concatBytes, constantTimeEquals, isAllZero } from '../../../codec/security/bytes.js';
 import { HandshakeX25519 } from '../../../codec/security/handshake-x25519.js';
 import { solvePowChallenge } from '../../../codec/security/proof-of-work-solver.js';
-import { HandshakeOptions, HandshakeResult, ISecureChannel } from '../i-transport-session.js';
+import { HandshakeOptions, HandshakeResult, INegotiationChannel } from '../i-transport-session.js';
 
 interface ServerChallenge {
   ephemeralKey: Uint8Array;
@@ -37,11 +37,11 @@ export class ClientHandshake {
   private _transcriptHash: Uint8Array = new Uint8Array(0);
 
   constructor(
-    private readonly _channel: ISecureChannel,
+    private readonly _channel: INegotiationChannel,
     private readonly _options: HandshakeOptions = {}
   ) {
     this._timeoutMs = _options.timeoutMs ?? _channel.config.connectTimeoutMs;
-    this._deadline = performance.now() + this._timeoutMs;
+    this._deadline = performance.now() + (this._timeoutMs || Number.POSITIVE_INFINITY);
   }
 
   public async run(): Promise<HandshakeResult> {
@@ -97,11 +97,9 @@ export class ClientHandshake {
     const solution = await solvePowChallenge(challenge, this._deadline);
 
     // The proof is pipelined: no reply, SessionInit follows immediately.
-    this._channel.send(
-      systemPacket(ProtocolOpCode.POW_PROOF, encodePowProof(challenge, solution), PacketPriority.URGENT),
-      undefined,
-      { encrypt: false }
-    );
+    this._channel.send(systemPacket(ProtocolOpCode.POW_PROOF, encodePowProof(challenge, solution), PacketPriority.URGENT), {
+      encrypt: false,
+    });
   }
 
   private createInitPacket(): Packet {

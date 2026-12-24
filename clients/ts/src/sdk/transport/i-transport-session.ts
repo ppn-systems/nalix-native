@@ -125,8 +125,18 @@ export interface ISecureSession {
   disableEncryption(): void;
 }
 
-/** What a protocol exchange (handshake, resume, rekey, ...) needs from a session. */
+/** What a protocol exchange (rekey, cipher update, ...) needs from a session. */
 export type ISecureChannel = IPacketChannel & Pick<ISecureSession, 'sessionState'>;
+
+/** What a handshake or a resume needs. Unlike application packets, theirs go out before the session is ready. */
+export interface INegotiationChannel {
+  readonly config: ChannelConfig;
+  readonly isConnected: boolean;
+  readonly sessionState: SessionState;
+
+  send(packet: Packet, options?: { encrypt?: boolean }): number;
+  request(packet: Packet, options?: RequestOptions): Promise<Packet>;
+}
 
 /**
  * Contract of client-side transport sessions, composed of the narrower contracts above so that code can depend on

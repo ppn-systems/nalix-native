@@ -44,8 +44,16 @@ export class PacketRoutes {
   }
 
   public failAll(reason: NalixStatus): void {
-    const routes = [...this._routes];
-    this._routes.clear();
+    this.end([...this._routes], reason);
+  }
+
+  /** Ends the streams. Channels and waitFor() go on. */
+  public failRequests(reason: NalixStatus): void {
+    this.end([...this._routes].filter((r) => r.request), reason);
+  }
+
+  private end(routes: PacketRoute[], reason: NalixStatus): void {
+    routes.forEach((r) => this._routes.delete(r));
     routes.forEach((r) => r.end(reason));
   }
 }

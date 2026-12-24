@@ -2,6 +2,7 @@ import { Packet } from '../../../abstractions/networking/packets/index.js';
 import { ProtocolOpCode } from '../../../abstractions/networking/protocols/index.js';
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { onAbort } from './abort.js';
+import { startTimer } from './timer.js';
 
 export interface PendingWaiter {
   readonly sequenceId: number;
@@ -9,7 +10,6 @@ export interface PendingWaiter {
   readonly matches: (packet: Packet) => boolean;
   readonly resolve: (packet: Packet) => void;
   readonly reject: (err: NalixStatus) => void;
-  readonly timer: any;
 }
 
 /**
@@ -28,7 +28,7 @@ export class PendingRequestManager {
   }
 
   /**
-   * Registers a new pending request waiter with an automatic timeout deadline.
+   * Registers a new pending request waiter with an automatic timeout deadline. A `timeoutMs` of 0 sets none.
    */
   public register(
     sequenceId: number,
@@ -39,16 +39,19 @@ export class PendingRequestManager {
   ): Promise<Packet> {
     return new Promise<Packet>((resolve, reject) => {
       let stopListening: () => void = () => {};
-      const timer = setTimeout(() => {
+      const settle = () => {
+        stopTimer();
         stopListening();
         this._waiters.delete(waiter);
-        reject(
+      };
+      const stopTimer = startTimer(timeoutMs || Number.POSITIVE_INFINITY, () =>
+        waiter.reject(
           new NalixStatus(
             StatusCode.DEADLINE_EXCEEDED,
             `Request opcode 0x${opcode.toString(16)} (seq ${sequenceId}) timed out after ${timeoutMs}ms`
           )
-        );
-      }, timeoutMs);
+        )
+      );
 
       const waiter: PendingWaiter = {
         sequenceId,
@@ -65,18 +68,13 @@ export class PendingRequestManager {
           return incoming.header.sequenceId === sequenceId;
         },
         resolve: (pkt: Packet) => {
-          clearTimeout(timer);
-          stopListening();
-          this._waiters.delete(waiter);
+          settle();
           resolve(pkt);
         },
         reject: (err: NalixStatus) => {
-          clearTimeout(timer);
-          stopListening();
-          this._waiters.delete(waiter);
+          settle();
           reject(err);
         },
-        timer,
       };
 
       this._waiters.add(waiter);
@@ -87,10 +85,22 @@ export class PendingRequestManager {
   /**
    * Attempts to match and resolve an incoming packet against active pending requests.
    * Returns true if a matching waiter was found and resolved; false otherwise.
+   * A predicate that throws fails its own request only.
    */
   public tryResolve(packet: Packet): boolean {
-    for (const waiter of this._waiters) {
-      if (waiter.matches(packet)) {
+    for (const waiter of Array.from(this._waiters)) {
+      let matches: boolean;
+      try {
+        matches = waiter.matches(packet);
+      } catch (err) {
+        waiter.reject(
+          err instanceof NalixStatus
+            ? err
+            : new NalixStatus(StatusCode.INTERNAL, `The request predicate failed: ${(err as Error)?.message ?? String(err)}`)
+        );
+        continue;
+      }
+      if (matches) {
         waiter.resolve(packet);
         return true;
       }
@@ -104,8 +114,6 @@ export class PendingRequestManager {
   public cancel(sequenceId: number, status: NalixStatus): boolean {
     for (const waiter of this._waiters) {
       if (waiter.sequenceId === sequenceId) {
-        clearTimeout(waiter.timer);
-        this._waiters.delete(waiter);
         waiter.reject(status);
         return true;
       }
@@ -132,10 +140,7 @@ export class PendingRequestManager {
    * Aborts all pending requests with the specified error status (e.g. on disconnect).
    */
   public drain(status: NalixStatus): void {
-    const waiters = Array.from(this._waiters);
-    this._waiters.clear();
-    for (const waiter of waiters) {
-      clearTimeout(waiter.timer);
+    for (const waiter of Array.from(this._waiters)) {
       waiter.reject(status);
     }
   }

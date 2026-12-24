@@ -9,13 +9,16 @@ export const DEFAULT_MAX_RETRY_AFTER_MS = 30_000;
  * Options of a correlated request. Matches Nalix.SDK.Options.RequestOptions.
  */
 export interface RequestOptions {
-  /** How long one attempt waits for its reply. Default ChannelConfig.requestTimeoutMs. */
+  /** How long one attempt waits for its reply. Default ChannelConfig.requestTimeoutMs; 0 sets no limit. */
   timeoutMs?: number;
   flags?: number;
   priority?: number;
   /** Explicit sequence ID. Left out or 0, the session assigns one. */
   sequenceId?: number;
-  /** Replaces the default match by sequence ID. */
+  /**
+   * Replaces the default match by sequence ID. Without a packet class it sees every inbound packet, whatever its
+   * opcode. If it throws, the request fails.
+   */
   predicate?: (packet: Packet) => boolean;
   /** Overrides whether the frame is encrypted. */
   encrypt?: boolean;
@@ -60,9 +63,9 @@ export class RequestBudget {
     this.totalAttempts = Math.floor(_options.retryCount ?? 0) + 1;
   }
 
-  /** Timeout of the attempt that starts now, or null when the overall deadline has passed. */
+  /** Timeout of the attempt that starts now, Infinity for none, or null when the overall deadline has passed. */
   public attemptTimeoutMs(): number | null {
-    const timeout = this._options.timeoutMs ?? this._defaultTimeoutMs;
+    const timeout = (this._options.timeoutMs ?? this._defaultTimeoutMs) || Number.POSITIVE_INFINITY;
     const left = this.remainingMs();
     return left <= 0 ? null : Math.min(timeout, left);
   }

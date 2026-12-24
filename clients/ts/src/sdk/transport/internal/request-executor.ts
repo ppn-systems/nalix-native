@@ -1,12 +1,14 @@
 import { Packet, PacketHeader } from '../../../abstractions/networking/packets/index.js';
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { RequestBudget, RequestOptions } from '../../options/request-options.js';
-import { abortable, throwIfAborted } from './abort.js';
+import { abortable, onAbort, throwIfAborted } from './abort.js';
 import { PendingRequestManager } from './pending-request-table.js';
+import { startTimer } from './timer.js';
 
 /** What the executor needs from the session that sends the frames. */
 export interface RequestTransport {
-  readonly isConnected: boolean;
+  /** Whether application packets can be sent now. */
+  readonly isReady: boolean;
   readonly defaultTimeoutMs: number;
   waitUntilReady(timeoutMs: number): Promise<void>;
   nextSequenceId(): number;
@@ -19,19 +21,26 @@ export interface RequestTransport {
  * Counterpart of Nalix.SDK.Transport.Extensions.RequestExtensions.
  */
 export class RequestExecutor {
+  private readonly _pauses: Set<(status: NalixStatus) => void> = new Set();
+
   constructor(
     private readonly _transport: RequestTransport,
     private readonly _pending: PendingRequestManager
   ) {}
 
-  public async execute(packet: Packet, options: RequestOptions): Promise<Packet> {
+  /** Fails the requests that are waiting to retry. */
+  public cancelRetries(status: NalixStatus): void {
+    for (const giveUp of Array.from(this._pauses)) {
+      giveUp(status);
+    }
+  }
+
+  /** Runs a request. Those of a handshake or resume are `negotiating`: they do not wait until the session is ready. */
+  public async execute(packet: Packet, options: RequestOptions, negotiating: boolean = false): Promise<Packet> {
     const budget = new RequestBudget(options, this._transport.defaultTimeoutMs);
 
     const { signal } = options;
     throwIfAborted(signal);
-    if (!this._transport.isConnected) {
-      await abortable(this._transport.waitUntilReady(budget.attemptTimeoutMs() ?? 0), signal);
-    }
 
     // One sequence ID for all attempts, so a late reply to an earlier attempt still completes the request.
     // The caller's packet is not stamped: sending the same object again must get a new sequence ID.
@@ -43,7 +52,11 @@ export class RequestExecutor {
 
     let failure = new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `Request opcode 0x${h.opcode.toString(16)} ran out of time`);
     for (let attempt = 1; ; attempt++) {
-      const timeoutMs = budget.attemptTimeoutMs();
+      let timeoutMs = budget.attemptTimeoutMs();
+      if (timeoutMs !== null && !negotiating && !this._transport.isReady) {
+        await abortable(this._transport.waitUntilReady(timeoutMs), signal);
+        timeoutMs = budget.attemptTimeoutMs();
+      }
       if (timeoutMs === null) {
         throw failure;
       }
@@ -59,8 +72,24 @@ export class RequestExecutor {
       if (delay === null) {
         throw failure; // the wait would overrun the deadline: report what the last attempt said
       }
-      await abortable(new Promise<void>((resolve) => setTimeout(resolve, delay)), signal);
+      await this.pause(delay, signal);
     }
+  }
+
+  /** The wait before a retry. A lost connection does not end it, disconnect() does. */
+  private pause(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let stopListening: () => void = () => {};
+      const settle = () => {
+        stopTimer();
+        stopListening();
+        this._pauses.delete(giveUp);
+      };
+      const giveUp = (status: NalixStatus) => (settle(), reject(status));
+      const stopTimer = startTimer(delayMs, () => (settle(), resolve()));
+      this._pauses.add(giveUp);
+      stopListening = onAbort(signal, giveUp);
+    });
   }
 
   /** Everything up to the returned promise runs synchronously, so frames leave in the order requests are made. */

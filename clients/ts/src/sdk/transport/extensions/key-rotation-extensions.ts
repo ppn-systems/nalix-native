@@ -31,7 +31,7 @@ async function requestSwitch(
   });
 }
 
-function requireSecureSession(channel: ISecureChannel, operation: string): Uint8Array {
+function requireSecureSession(channel: ISecureChannel, operation: string): void {
   if (!channel.isConnected) {
     throw new NalixStatus(StatusCode.UNAVAILABLE, `Session must be connected to ${operation}`);
   }
@@ -39,7 +39,6 @@ function requireSecureSession(channel: ISecureChannel, operation: string): Uint8
   if (!secret || !encryptionEnabled) {
     throw new NalixStatus(StatusCode.FAILED_PRECONDITION, `An encrypted session is required to ${operation}`);
   }
-  return secret;
 }
 
 /**
@@ -47,9 +46,11 @@ function requireSecureSession(channel: ISecureChannel, operation: string): Uint8
  * Matches RekeyExtensions.RekeyAsync in the C# SDK (ppn-systems/nalix#510).
  */
 export async function rekey(channel: ISecureChannel, timeoutMs: number): Promise<void> {
-  const newKey = HandshakeX25519.deriveRekeySecret(requireSecureSession(channel, 'rekey'));
+  requireSecureSession(channel, 'rekey');
+  const state = channel.sessionState;
   await requestSwitch(channel, ControlType.SESSION_REKEY, ControlType.SESSION_REKEY_ACK, 0, timeoutMs, () =>
-    channel.sessionState.rotateKey(newKey)
+    // Not derived earlier: the request may have waited for a recovery that installed another key.
+    state.rotateKey(HandshakeX25519.deriveRekeySecret(state.secret!))
   );
 }
 

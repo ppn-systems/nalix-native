@@ -33,6 +33,7 @@ import {
   ConnectWithResumeResult,
   HandshakeOptions,
   HandshakeResult,
+  INegotiationChannel,
   ITransportSession,
   ResumeOptions,
   TimeSyncResult,
@@ -52,6 +53,14 @@ import {
 } from './internal/session-event-dispatcher.js';
 import { SessionState } from './session-state.js';
 
+function readJson<T>(packet: Packet): T {
+  try {
+    return packet.json<T>();
+  } catch (err) {
+    throw new NalixStatus(StatusCode.DATA_LOSS, `Opcode 0x${packet.opcode.toString(16)} carries no JSON: ${(err as Error).message}`);
+  }
+}
+
 /**
  * Transport-independent part of a session: it wires the collaborators together and exposes them as one API.
  * A concrete transport provides connect/disconnect/close, `isConnected` and `sendRawFrame`, and feeds every inbound
@@ -65,10 +74,12 @@ export abstract class TransportSession implements ITransportSession {
   protected readonly _pendingRequests: PendingRequestManager = new PendingRequestManager();
   private readonly _routes: PacketRoutes = new PacketRoutes();
   private readonly _streamHost: StreamHost & RouteHost;
+  private readonly _negotiationChannel: INegotiationChannel;
   private readonly _inbound: InboundFrameHandler;
   private readonly _requests: RequestExecutor;
   private _sequenceCounter: number = 0;
   private _negotiations: number = 0;
+  private _hasNegotiated: boolean = false;
 
   constructor(config: ChannelConfig, sessionState?: SessionState) {
     this.config = config;
@@ -84,8 +95,8 @@ export abstract class TransportSession implements ITransportSession {
     const session = this;
     this._requests = new RequestExecutor(
       {
-        get isConnected() {
-          return session.isConnected;
+        get isReady() {
+          return session.isReady;
         },
         defaultTimeoutMs: config.requestTimeoutMs,
         waitUntilReady: (timeoutMs) => this.waitUntilReady(timeoutMs),
@@ -103,12 +114,21 @@ export abstract class TransportSession implements ITransportSession {
       requestTimeoutMs: config.requestTimeoutMs,
       reportError: (error) => this._subscriptions.dispatchError(error),
       waitUntilReady: async (timeoutMs) => {
-        if (!this.isConnected) {
+        if (!this.isReady) {
           await this.waitUntilReady(timeoutMs);
         }
       },
       nextSequenceId: () => this.nextSequenceId(),
       send: (packet, encrypt) => void this.send(packet, { encrypt }),
+    };
+    this._negotiationChannel = {
+      config,
+      sessionState: this._sessionState,
+      get isConnected() {
+        return session.isConnected;
+      },
+      send: (packet, options) => this.write(packet, options?.encrypt),
+      request: (packet, options = {}) => this._requests.execute(packet, options, true),
     };
   }
 
@@ -155,8 +175,23 @@ export abstract class TransportSession implements ITransportSession {
    * default only reports whether the session is connected.
    */
   public async waitUntilReady(_timeoutMs?: number): Promise<void> {
-    if (!this.isConnected) {
-      throw new NalixStatus(StatusCode.UNAVAILABLE, 'Session is not connected');
+    this.requireReady();
+  }
+
+  /**
+   * Whether application packets can be sent. A transport that authenticates a reopened connection again holds them
+   * back until it has: the server could not read them, or they would go out unencrypted.
+   */
+  protected get isReady(): boolean {
+    return this.isConnected;
+  }
+
+  private requireReady(): void {
+    if (!this.isReady) {
+      throw new NalixStatus(
+        StatusCode.UNAVAILABLE,
+        this.isConnected ? 'Session is not authenticated again yet' : 'Session is not connected'
+      );
     }
   }
 
@@ -183,6 +218,14 @@ export abstract class TransportSession implements ITransportSession {
     return this._negotiations > 0;
   }
 
+  /**
+   * Whether this session is meant to be authenticated. Not told by the key alone: a handshake that fails halfway
+   * leaves none.
+   */
+  protected get isSecureSession(): boolean {
+    return this._hasNegotiated || this.isEncrypted || this.hasResumeState;
+  }
+
   protected setState(newState: ConnectivityState): void {
     if (this._state !== newState) {
       this._state = newState;
@@ -194,6 +237,17 @@ export abstract class TransportSession implements ITransportSession {
   protected failInFlight(status: NalixStatus): void {
     this._pendingRequests.drain(status);
     this._routes.failAll(status);
+  }
+
+  /** Fails what waits for an answer on a connection that is being replaced. Channels and waitFor() go on. */
+  protected failRequests(status: NalixStatus): void {
+    this._pendingRequests.drain(status);
+    this._routes.failRequests(status);
+  }
+
+  /** Fails the requests that are waiting to retry. */
+  protected cancelRetries(status: NalixStatus): void {
+    this._requests.cancelRetries(status);
   }
 
   /** Generates a 16-bit sequence ID (1..65535, wrapping around). */
@@ -243,6 +297,7 @@ export abstract class TransportSession implements ITransportSession {
     return this._subscriptions.subscribePacket(callback);
   }
 
+  /** Subscribes to the connection state. READY means that the connection is open; onReady() that it is authenticated. */
   public onStateChange(callback: StateCallback): Subscription {
     return this._subscriptions.subscribeState(callback);
   }
@@ -250,6 +305,7 @@ export abstract class TransportSession implements ITransportSession {
   /**
    * Subscribes to inbound frames that failed to decrypt, decompress or parse.
    * When the frame's sequence ID is known, the matching pending request is rejected too.
+   * Also told when auto-reconnect gives up.
    */
   public onError(callback: ErrorCallback): Subscription {
     return this._subscriptions.subscribeError(callback);
@@ -316,9 +372,18 @@ export abstract class TransportSession implements ITransportSession {
     return waitFor(this._streamHost, source, matches, options);
   }
 
-  /** Subscribes to an OpCode and automatically parses incoming payload as JSON. */
+  /** Subscribes to an OpCode and parses the payloads as JSON. One that is no JSON goes to `onError`. */
   public onJson<T = any>(opcode: number, callback: (data: T, packet: Packet) => void): Subscription {
-    return this.on(opcode, (packet) => callback(packet.json<T>(), packet));
+    return this.on(opcode, (packet) => {
+      let data: T;
+      try {
+        data = readJson<T>(packet);
+      } catch (err) {
+        this._subscriptions.dispatchError(err as NalixStatus);
+        return;
+      }
+      callback(data, packet);
+    });
   }
 
   // ---- Sending -----------------------------------------------------------------------------------------------------
@@ -334,13 +399,15 @@ export abstract class TransportSession implements ITransportSession {
     payloadOrOptions?: PayloadLike,
     maybeOptions?: PacketCreateOptions
   ): number {
-    if (!this.isConnected) {
-      throw new NalixStatus(StatusCode.UNAVAILABLE, 'Session is not connected');
-    }
+    this.requireReady();
     const isOpcode = typeof target === 'number';
     const packet = isOpcode ? Packet.create(target, payloadOrOptions, maybeOptions) : toPacket(target);
     const options = isOpcode ? maybeOptions : (maybeOptions ?? (payloadOrOptions as PacketCreateOptions | undefined));
-    const bytes = this.encodeFrame(packet, options?.encrypt);
+    return this.write(packet, options?.encrypt);
+  }
+
+  private write(packet: Packet, encrypt: boolean | undefined): number {
+    const bytes = this.encodeFrame(packet, encrypt);
     this.sendRawFrame(bytes);
     return bytes[4] | (bytes[5] << 8); // SequenceId as written to the frame header
   }
@@ -437,17 +504,18 @@ export abstract class TransportSession implements ITransportSession {
     return requestWithStreams(this._streamHost, request, header, items, options);
   }
 
+  /** Sends any JSON value, encoded as JSON. Left out (undefined), the payload is empty. */
   public sendJson(opcode: number, data: any, options?: PacketCreateOptions): number {
-    return this.send(opcode, data, options);
+    return this.send(Packet.fromJson(opcode, data, options), options);
   }
 
-  /** Sends a request with automatic JSON serialization and parses the JSON reply. */
+  /** Sends a request with a JSON payload and parses the JSON reply. A reply that is no JSON rejects with DATA_LOSS. */
   public async requestJson<TResponse = any, TRequest = any>(
     opcode: number,
     payload?: TRequest,
     options?: RequestOptions
   ): Promise<TResponse> {
-    return (await this.request(opcode, payload as PayloadLike, options)).json<TResponse>();
+    return readJson<TResponse>(await this.request(Packet.fromJson(opcode, payload, options), options));
   }
 
   /** Sends a SYSTEM_CONTROL frame. Matches ControlExtensions.SendControlAsync in the C# SDK. */
@@ -488,14 +556,14 @@ export abstract class TransportSession implements ITransportSession {
 
   /** Runs the authenticated X25519 handshake and enables encryption. See ClientHandshake. */
   public async handshake(options?: HandshakeOptions): Promise<HandshakeResult> {
-    const result = await this.negotiate(() => performHandshake(this, options));
+    const result = await this.negotiate(() => performHandshake(this._negotiationChannel, options));
     this.notifyReady();
     return result;
   }
 
   /** Resumes the session held in `sessionState`. Returns NONE on success, otherwise why it was not resumed. */
   public async resumeSession(options?: ResumeOptions): Promise<ProtocolReason> {
-    const reason = await this.negotiate(() => resumeSession(this, options));
+    const reason = await this.negotiate(() => resumeSession(this._negotiationChannel, options));
     if (reason === ProtocolReason.NONE) {
       this.notifyReady();
     }
@@ -517,7 +585,7 @@ export abstract class TransportSession implements ITransportSession {
     return updateCipher(this, suite, timeoutMs);
   }
 
-  /** Sends a DISCONNECT control frame, then disconnects. */
+  /** Sends a DISCONNECT control frame if the session is connected, then disconnects. This stops auto-reconnect too. */
   public async disconnectGracefully(reason: ProtocolReason = ProtocolReason.NONE): Promise<void> {
     if (this.isConnected) {
       try {
@@ -525,8 +593,8 @@ export abstract class TransportSession implements ITransportSession {
       } catch {
         // The frame is a courtesy; disconnect either way.
       }
-      await this.disconnect();
     }
+    await this.disconnect();
   }
 
   /** Announces that the session is authenticated and usable. */
@@ -535,6 +603,7 @@ export abstract class TransportSession implements ITransportSession {
   }
 
   private async negotiate<T>(exchange: () => Promise<T>): Promise<T> {
+    this._hasNegotiated = true;
     this._negotiations++;
     try {
       return await exchange();

@@ -1,3 +1,5 @@
+import { startTimer } from './timer.js';
+
 /** The session operations and settings the monitor works with. */
 export interface KeepAliveTarget {
   readonly isConnected: boolean;
@@ -23,7 +25,7 @@ const MIN_TIMEOUT_MS = 100;
  * Counterpart of Nalix.SDK.Transport.Internal.KeepAliveMonitor.
  */
 export class KeepAliveMonitor {
-  private _timer: ReturnType<typeof setTimeout> | null = null;
+  private _stopTimer: () => void = () => {};
   // Bumped by start() and stop(): a ping still in flight then belongs to an old run and is ignored.
   private _run = 0;
   private _misses = 0;
@@ -43,14 +45,11 @@ export class KeepAliveMonitor {
 
   public stop(): void {
     this._run++;
-    if (this._timer !== null) {
-      clearTimeout(this._timer);
-      this._timer = null;
-    }
+    this._stopTimer();
   }
 
   private scheduleNext(run: number): void {
-    this._timer = setTimeout(() => void this.probe(run), this._options.intervalMs);
+    this._stopTimer = startTimer(this._options.intervalMs, () => void this.probe(run));
   }
 
   private async probe(run: number): Promise<void> {

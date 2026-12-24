@@ -1,7 +1,7 @@
 /**
  * Version of this SDK package (`@ppnsys/nalix-sdk`).
  */
-export const SDK_VERSION = '0.3.0';
+export const SDK_VERSION = '0.4.0';
 
 /**
  * Nalix release whose wire protocol this SDK implements and is tested against.

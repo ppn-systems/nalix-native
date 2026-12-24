@@ -4,7 +4,12 @@ import { ControlType, ProtocolOpCode } from '../../abstractions/networking/proto
 /** Serialized size of a SYSTEM_TIMESYNC payload: Type (uint8) + Timestamp (int64 LE, Unix ms) + MonoTicks (int64 LE). */
 export const TIME_SYNC_PAYLOAD_SIZE = 17;
 
-export function createTimeSyncPacket(type: ControlType, unixTimeMs: number, monotonicMs: number): Packet {
+export function createTimeSyncPacket(
+  type: ControlType,
+  unixTimeMs: number,
+  monotonicMs: number,
+  sequenceId: number = 0
+): Packet {
   const payload = new Uint8Array(TIME_SYNC_PAYLOAD_SIZE);
   const view = new DataView(payload.buffer);
   payload[0] = type;
@@ -13,6 +18,7 @@ export function createTimeSyncPacket(type: ControlType, unixTimeMs: number, mono
   return Packet.create(ProtocolOpCode.SYSTEM_TIMESYNC, payload, {
     flags: PacketFlags.SYSTEM,
     priority: PacketPriority.HIGH,
+    sequenceId,
   });
 }
 

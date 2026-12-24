@@ -241,6 +241,51 @@ test('collectStream repeats a stream that stalled, and only that', async () => {
   assert.equal(session.sent.length, 5);
 });
 
+test('a terminator ends a stream without being an item of what is collected', async () => {
+  class Entry extends Item {
+    public static readonly OPCODE: number = Row.OPCODE;
+    public isTerminator: boolean = false;
+    public static decode = (raw: Uint8Array | ArrayBuffer): Entry => {
+      const entry = Item.read(Entry, raw);
+      entry.isTerminator = Packet.decode(raw).payload[2] === 1;
+      return entry;
+    };
+  }
+  const session = new WireSession();
+  const entry = (value: number, last: boolean, terminator: boolean) =>
+    session.receive(plainFrame(Entry.OPCODE, new Uint8Array([value, Number(last), Number(terminator)]), session.lastSent().sequenceId));
+
+  const empty = session.collectStream(new Query(), Entry);
+  await tick();
+  entry(0, true, true);
+  assert.deepEqual(await empty, []);
+
+  const some = session.collectStream(new Query(), Entry);
+  await tick();
+  entry(1, false, true); // only the end mark can be a terminator
+  entry(2, false, false);
+  entry(0, true, true);
+  assert.deepEqual(values(await some), [1, 2]);
+
+  const data = session.collectStream(new Query(), Entry);
+  await tick();
+  entry(3, true, false);
+  assert.deepEqual(values(await data), [3]);
+
+  const composite = session.requestWithStreams(new Query(), Query, [Entry]);
+  await tick();
+  entry(4, false, false);
+  entry(0, true, true);
+  session.receive(item(Query, 9, false, session.lastSent().sequenceId));
+  assert.deepEqual(values((await composite).items[0]), [4]);
+
+  const streamed = collect(session.stream(new Query(), Entry));
+  await tick();
+  entry(5, false, false);
+  entry(0, true, true);
+  assert.deepEqual(values(await streamed), [5, 0]);
+});
+
 test('requestWithStreams gathers a header and several streams in any order', async () => {
   const session = new WireSession();
   const reply = session.requestWithStreams(new Query(), Query, [Row, Note]);
@@ -275,7 +320,9 @@ test('a channel queues pushes, drops the oldest when full and skips malformed pa
   assert.equal(errors.length, 1);
   assert.equal((await raw.receive()).payload[0], 1);
   await assert.rejects(bounded.receive({ timeoutMs: 5 }), status(StatusCode.DEADLINE_EXCEEDED));
-  await assert.rejects(bounded.receive({ signal: AbortSignal.timeout(5) }), status(StatusCode.CANCELLED));
+  const impatient = new AbortController();
+  setTimeout(() => impatient.abort(), 5);
+  await assert.rejects(bounded.receive({ signal: impatient.signal }), status(StatusCode.CANCELLED));
   session.receive(item(Row, 4, false)); // a reader that gave up must not swallow it
   assert.equal(bounded.tryReceive()?.value, 4);
 

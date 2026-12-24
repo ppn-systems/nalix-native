@@ -1,4 +1,5 @@
 import { NalixStatus, StatusCode } from '../../../../abstractions/nalix-status.js';
+import { startTimer } from '../timer.js';
 import { WebSocketCloseInfo } from './websocket-close.js';
 
 export interface WebSocketConnectionHandlers {
@@ -29,6 +30,7 @@ export class WebSocketConnection {
     return this._phase === 'open' && this._ws?.readyState === globalThis.WebSocket.OPEN;
   }
 
+  /** Opens the socket. A `timeoutMs` of 0 sets no limit. */
   public open(timeoutMs: number): Promise<void> {
     const WebSocketImpl = globalThis.WebSocket;
     if (!WebSocketImpl) {
@@ -39,12 +41,11 @@ export class WebSocketConnection {
     }
 
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => fail(new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `Connection to ${this._url} timed out`)),
-        timeoutMs
+      const stopTimer = startTimer(timeoutMs || Number.POSITIVE_INFINITY, () =>
+        fail(new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `Connection to ${this._url} timed out`))
       );
       const settle = (): boolean => {
-        clearTimeout(timer);
+        stopTimer();
         const pending = this._rejectOpen !== null;
         this._rejectOpen = null;
         return pending;

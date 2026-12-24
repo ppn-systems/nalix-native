@@ -1,6 +1,7 @@
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { WaitOptions } from '../../options/stream-options.js';
 import { onAbort } from './abort.js';
+import { startTimer } from './timer.js';
 
 interface Reader<T> {
   resolve(item: T): void;
@@ -57,10 +58,9 @@ export class AsyncQueue<T> {
         return;
       }
 
-      let timer: ReturnType<typeof setTimeout> | undefined;
       let stopListening: () => void = () => {};
       const settle = () => {
-        clearTimeout(timer);
+        stopTimer();
         stopListening();
       };
       const reader: Reader<T> = {
@@ -76,13 +76,10 @@ export class AsyncQueue<T> {
       };
 
       this._readers.push(reader);
-      const timeoutMs = options?.timeoutMs ?? 0;
-      if (timeoutMs > 0) {
-        timer = setTimeout(
-          () => giveUp(new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `No packet arrived within ${Math.round(timeoutMs)}ms`)),
-          timeoutMs
-        );
-      }
+      const timeoutMs = options?.timeoutMs || Number.POSITIVE_INFINITY;
+      const stopTimer = startTimer(timeoutMs, () =>
+        giveUp(new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `No packet arrived within ${Math.round(timeoutMs)}ms`))
+      );
       stopListening = onAbort(options?.signal, giveUp);
     });
   }

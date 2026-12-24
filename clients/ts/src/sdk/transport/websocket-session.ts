@@ -2,7 +2,6 @@ import { NalixStatus, StatusCode } from '../../abstractions/nalix-status.js';
 import { ProtocolReason } from '../../abstractions/networking/protocols/index.js';
 import { ChannelConfig, ChannelConfigOptions } from '../options/channel-config.js';
 import { ConnectivityState } from './connectivity-state.js';
-import { ConnectWithResumeResult } from './i-transport-session.js';
 import { KeepAliveMonitor } from './internal/keep-alive-monitor.js';
 import { ReconnectSupervisor } from './internal/reconnect-supervisor.js';
 import { CLOSE_HANDSHAKE_TIMEOUT_MS, WebSocketCloseInfo, closeToStatus } from './internal/ws/websocket-close.js';
@@ -36,6 +35,8 @@ export class WebSocketSession extends TransportSession {
   // Bumped by every disconnect(): a reconnect that started before it must not publish itself afterwards.
   private _disconnectEpoch: number = 0;
   private _reconnecting: boolean = false;
+  // Set while the connection replaces a lost one and is not authenticated like that one was.
+  private _awaitsAuthentication: boolean = false;
   private readonly _reconnectSupervisor: ReconnectSupervisor;
   private readonly _keepAlive: KeepAliveMonitor;
 
@@ -46,14 +47,18 @@ export class WebSocketSession extends TransportSession {
       () => this.reconnectOnce(),
       this.config.maxReconnectAttempts,
       this.config.reconnectIntervalMs,
-      { maxDelayMs: this.config.maxReconnectDelayMs }
+      {
+        maxDelayMs: this.config.maxReconnectDelayMs,
+        // Told once the lost connection is dealt with: the listener may close the session or connect again.
+        onGaveUp: (status) => queueMicrotask(() => this._subscriptions.dispatchError(status)),
+      }
     );
 
     const session = this;
     this._keepAlive = new KeepAliveMonitor(
       {
         get isConnected() {
-          return session.isConnected;
+          return session.isReady;
         },
         get isNegotiating() {
           return session.isNegotiating;
@@ -70,7 +75,8 @@ export class WebSocketSession extends TransportSession {
   }
 
   /**
-   * Creates a session, connects it and, unless `autoHandshake` is false, authenticates it.
+   * Creates a session, connects it and, unless `autoHandshake` is false, authenticates it. If that fails, the session
+   * is closed and does not reconnect.
    *
    * @example
    * const client = await WebSocketSession.connect('wss://atmosos.eyc.asia/ws/');
@@ -80,15 +86,24 @@ export class WebSocketSession extends TransportSession {
     connectOptions?: { autoHandshake?: boolean }
   ): Promise<WebSocketSession> {
     const session = new WebSocketSession(options);
-    await session.connect();
-    if (connectOptions?.autoHandshake !== false) {
-      await session.connectWithResume();
+    try {
+      await session.connect();
+      if (connectOptions?.autoHandshake !== false) {
+        await session.connectWithResume();
+      }
+      return session;
+    } catch (err) {
+      session.close();
+      throw err;
     }
-    return session;
   }
 
   public get isConnected(): boolean {
     return this._state === ConnectivityState.READY && this._connection?.isOpen === true;
+  }
+
+  protected override get isReady(): boolean {
+    return this.isConnected && !this._awaitsAuthentication;
   }
 
   /** How the most recent WebSocket connection ended, or null while none has closed yet. */
@@ -101,16 +116,25 @@ export class WebSocketSession extends TransportSession {
     if (this.isConnected) {
       return Promise.resolve();
     }
-    this._connecting ??= this.openConnection().finally(() => {
-      this._connecting = null;
+    if (this._connecting) {
+      return this._connecting;
+    }
+    // Published before openConnection() runs: a state listener may disconnect and connect again meanwhile.
+    let follow!: (attempt: Promise<void>) => void;
+    const connecting = new Promise<void>((resolve) => (follow = resolve)).finally(() => {
+      if (this._connecting === connecting) {
+        this._connecting = null;
+      }
     });
-    return this._connecting;
+    this._connecting = connecting;
+    follow(this.openConnection());
+    return connecting;
   }
 
   /**
    * Waits until the session can be used: at once when it is connected, otherwise until the running auto-reconnect
    * has recovered it, authentication included. Rejects when nothing is recovering it, reconnecting gave up or was
-   * stopped, or `timeoutMs` passed.
+   * stopped, or `timeoutMs` (0: no limit) passed.
    */
   public override async waitUntilReady(timeoutMs?: number): Promise<void> {
     if (this._reconnectSupervisor.isRecovering) {
@@ -128,11 +152,14 @@ export class WebSocketSession extends TransportSession {
     const wasOpen = this._state === ConnectivityState.READY;
     this._shutdown = true;
     this._disconnectEpoch++;
+    this._connecting = null;
+    this._reconnecting = false;
     this._reconnectSupervisor.cancel();
 
     const closing = this.detachConnection()?.close(1000, 'Client disconnected', CLOSE_HANDSHAKE_TIMEOUT_MS);
     const status = new NalixStatus(StatusCode.CANCELLED, 'Session disconnected intentionally');
     this.failInFlight(status);
+    this.cancelRetries(status);
     this.setState(ConnectivityState.SHUTDOWN);
     if (wasOpen) {
       this._subscriptions.dispatchDisconnected(status);
@@ -154,6 +181,9 @@ export class WebSocketSession extends TransportSession {
    */
   public override async reconnectForResumeFallback(): Promise<void> {
     this.detachConnection()?.abandon(1000, 'Resume rejected; reconnecting for handshake');
+    this.failRequests(
+      new NalixStatus(StatusCode.UNAVAILABLE, 'The connection was replaced after a rejected resume', { transient: true })
+    );
     await this.connect();
   }
 
@@ -166,7 +196,9 @@ export class WebSocketSession extends TransportSession {
 
   /** During an automatic reconnect, ready is announced once by reconnectOnce(), after the recovery callbacks. */
   protected override notifyReady(): void {
+    this._awaitsAuthentication = false;
     if (!this._reconnecting) {
+      this._reconnectSupervisor.reset();
       super.notifyReady();
     }
   }
@@ -174,11 +206,18 @@ export class WebSocketSession extends TransportSession {
   // ---- Connection state machine ------------------------------------------------------------------------------------
 
   private async openConnection(): Promise<void> {
+    const epoch = this._disconnectEpoch;
     this._shutdown = false;
     if (!this._reconnecting) {
       this._reconnectSupervisor.rearm();
+      this._reconnectSupervisor.dropAttempt();
     }
+    this._awaitsAuthentication =
+      this._reconnectSupervisor.isRecovering && this.config.resumeOnReconnect && this.isSecureSession;
     this.setState(ConnectivityState.CONNECTING);
+    if (epoch !== this._disconnectEpoch) {
+      throw new NalixStatus(StatusCode.CANCELLED, 'Session was disconnected while connecting');
+    }
 
     const connection: WebSocketConnection = new WebSocketConnection(this.config.url, this.config.subprotocol, {
       onMessage: (bytes) => {
@@ -202,12 +241,15 @@ export class WebSocketSession extends TransportSession {
       throw err;
     }
 
-    // An automatic reconnect counts as recovered only once the session is authenticated again.
-    if (!this._reconnecting) {
+    // A lost connection counts as recovered only once the session is authenticated again.
+    if (!this._reconnecting && !this._awaitsAuthentication) {
       this._reconnectSupervisor.reset();
     }
-    this.setState(ConnectivityState.READY);
     this._keepAlive.start();
+    this.setState(ConnectivityState.READY);
+    if (this._connection !== connection) {
+      throw new NalixStatus(StatusCode.CANCELLED, 'Session was disconnected while connecting');
+    }
   }
 
   private handleClosed(connection: WebSocketConnection, info: WebSocketCloseInfo): void {
@@ -231,11 +273,11 @@ export class WebSocketSession extends TransportSession {
     const wasOpen = this._state === ConnectivityState.READY;
     this.detachConnection()?.abandon();
     this.failInFlight(status);
+    this.scheduleReconnect(); // before any listener runs: one that connects takes the recovery over
     this.setState(ConnectivityState.TRANSIENT_FAILURE);
     if (wasOpen) {
       this._subscriptions.dispatchDisconnected(status);
     }
-    this.scheduleReconnect();
   }
 
   private detachConnection(): WebSocketConnection | null {
@@ -273,15 +315,13 @@ export class WebSocketSession extends TransportSession {
       }
     } catch (err) {
       failure = err;
-    } finally {
-      this._reconnecting = false;
     }
 
     if (wasStopped()) {
       return;
     }
-    if (failure === null && this.isConnected) {
-      this._reconnectSupervisor.reset();
+    this._reconnecting = false;
+    if (failure === null && this.isReady) {
       this.notifyReady();
       return;
     }
@@ -292,10 +332,10 @@ export class WebSocketSession extends TransportSession {
   }
 
   private async reauthenticate(): Promise<void> {
-    if (!this.config.resumeOnReconnect || !(this.isEncrypted || this.hasResumeState)) {
+    if (!this._awaitsAuthentication) {
       return;
     }
-    const result: ConnectWithResumeResult = await this.connectWithResume();
+    const result = await this.connectWithResume();
     await (result.resumed ? this.onResumed : this.onReauthenticate)?.();
   }
 }

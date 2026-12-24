@@ -79,6 +79,11 @@ function endTest<T>(isEnd: ((item: T) => boolean) | undefined): (item: T) => boo
   };
 }
 
+/** An end mark that carries no item. Matches IPacketStreamTerminator: the server ends an empty stream with one. */
+function isTerminator(item: unknown): boolean {
+  return (item as { isTerminator?: unknown }).isTerminator === true;
+}
+
 /**
  * Sends a request and yields the packets that answer it up to the last one. Nothing is sent before the first item is
  * asked for. Counterpart of StreamExtensions.StreamAsync.
@@ -106,7 +111,8 @@ export async function* stream<S extends PacketSource>(
 
 /**
  * Receives a whole stream, repeating the request when it did not complete in time. Every attempt gets a sequence ID
- * of its own, so packets of an abandoned one cannot mix in. Matches StreamExtensions.CollectStreamAsync.
+ * of its own, so packets of an abandoned one cannot mix in. A last packet with `isTerminator` set is not an item and
+ * is left out. Matches StreamExtensions.CollectStreamAsync.
  */
 export async function collectStream<S extends PacketSource>(
   host: StreamHost,
@@ -133,8 +139,11 @@ export async function collectStream<S extends PacketSource>(
           throw err;
         });
         const item = readPacket(type, packet);
-        items.push(item);
-        if (isLast(item)) {
+        const last = isLast(item);
+        if (!last || !isTerminator(item)) {
+          items.push(item);
+        }
+        if (last) {
           return items;
         }
       }
@@ -181,8 +190,10 @@ export async function requestWithStreams<H, S extends readonly PacketType<unknow
         const part = parts.find((p) => p.type.OPCODE === packet.opcode);
         if (part && !part.ended) {
           const item = readPacket(part.type, packet);
-          part.items.push(item);
           part.ended = isLast(item);
+          if (!part.ended || !isTerminator(item)) {
+            part.items.push(item);
+          }
         }
       }
       if (progress() > reached) {

@@ -50,7 +50,9 @@ for await (const item of client.stream(query, HistoryItem, { inactivityTimeoutMs
 const all = await client.collectStream(query, HistoryItem); // asks again once if it stalls
 ```
 
-`requestWithStreams` is for a reply with a header packet and one or more streams after it.
+`requestWithStreams` is for a reply with a header packet and one or more streams after it. Both leave out a last packet
+whose `isTerminator` is set too (`IPacketStreamTerminator` in C#), with which a server ends an empty stream; `stream`
+yields it.
 
 Pushes without callbacks:
 
@@ -105,11 +107,14 @@ const sub = client.onJson<Notice>(0x0300, (msg, packet) => {
 sub.unsubscribe();
 ```
 
-To send without waiting for a reply:
+A payload that is no JSON goes to `onError`. To send without waiting for a reply:
 
 ```typescript
 const seq = client.sendJson(0x0400, { status: 'ONLINE', timestamp: Date.now() });
 ```
+
+`sendJson` and `requestJson` encode any value, strings included. Text that is JSON already and bytes (`Uint8Array`, any
+other view, `ArrayBuffer`) go through `send` and `request` as they are.
 
 ## Errors
 
@@ -151,6 +156,9 @@ await client.request(0x0200, payload, {
   deadlineMs: 10000,      // everything together
 });
 ```
+
+A `timeoutMs` of 0 or `Infinity` sets no limit, here as in every other call. Frames above `maxMessageSize` (1 MiB, as in
+the host) are refused on both sides: the request fails with `RESOURCE_EXHAUSTED`.
 
 ## Ping and time
 
@@ -214,6 +222,14 @@ await client.connect();
 await client.connectWithResume();
 await client.waitUntilReady(10000); // returns at once, or when a running reconnect has finished
 ```
+
+A session that was authenticated is authenticated again on every reconnect, by a resume or a full handshake. The state
+`READY` only says that the connection is open; `onReady` runs when it is authenticated. Until then requests and streams
+wait, and `send` throws `UNAVAILABLE`.
+
+Reconnecting starts after `reconnectIntervalMs` (500), doubles the wait up to `maxReconnectDelayMs` (30000), and runs at
+once when the browser is online again. It goes on until `disconnect()`; with `maxReconnectAttempts` set it gives up after
+as many, which `onError` reports. When `NalixClient.connect(...)` itself rejects, nothing is left running.
 
 Hosts set up with a WebSocket subprotocol also accept clients that request none, so `subprotocol` can be left out.
 Browsers refuse a host that does not answer the one they requested.
