@@ -54,7 +54,11 @@ impl Write for Stream {
         match self {
             Self::Plain(socket) => socket.write(buf),
             #[cfg(feature = "tls")]
-            Self::Tls(tls) => tls.write(buf),
+            Self::Tls(tls) => match tls.write(buf) {
+                // rustls takes nothing while its buffer is full; tungstenite would read 0 as a closed connection.
+                Ok(0) if !buf.is_empty() => Err(io::ErrorKind::WouldBlock.into()),
+                result => result,
+            },
         }
     }
 
@@ -144,9 +148,27 @@ fn start_tls(options: &SessionOptions, host: &str, socket: Socket) -> Result<Str
     Ok(Stream::Tls(Box::new(rustls::StreamOwned::new(connection, socket))))
 }
 
+/// Whether `certificate` can serve as a trusted root.
+#[cfg(feature = "tls")]
+pub fn check_certificate(certificate: &[u8]) -> Result<()> {
+    rustls::RootCertStore::empty()
+        .add(certificate.into())
+        .map_err(|e| NalixError::new(StatusCode::InvalidArgument, format!("Not a DER certificate: {e}")))
+}
+
+#[cfg(not(feature = "tls"))]
+pub fn check_certificate(_certificate: &[u8]) -> Result<()> {
+    Err(no_tls())
+}
+
 #[cfg(not(feature = "tls"))]
 fn start_tls(_options: &SessionOptions, _host: &str, _socket: Socket) -> Result<Stream> {
-    Err(NalixError::new(StatusCode::Unimplemented, "This build has no TLS support (cargo feature `tls`)"))
+    Err(no_tls())
+}
+
+#[cfg(not(feature = "tls"))]
+fn no_tls() -> NalixError {
+    NalixError::new(StatusCode::Unimplemented, "This build has no TLS support (cargo feature `tls`)")
 }
 
 impl FrameTransport for WebSocketTransport {

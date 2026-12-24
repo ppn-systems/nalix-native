@@ -553,3 +553,279 @@ fn dropping_the_last_handle_closes_the_connection() {
     drop(session);
     until("the host to see the end", || host.open_peers() == 0);
 }
+
+#[test]
+fn what_was_sent_arrives_although_the_last_handle_is_dropped() {
+    let host = Host::start();
+    for _ in 0..50 {
+        connected(host.options()).send(&Packet::new(ECHO, b"last words")).unwrap();
+    }
+    until("every packet to arrive", || host.count(ECHO) == 50);
+
+    // The keep-alive thread sleeps, but must not keep the connection.
+    let mut options = host.options();
+    options.keep_alive_interval = Some(Duration::from_secs(60));
+    drop(connected(options));
+    until("the host to see the end", || host.open_peers() == 0);
+}
+
+#[test]
+fn a_recovery_does_not_end_without_authentication() {
+    let host = Host::start();
+    let mut options = reconnecting(&host);
+    let calls = Arc::new(AtomicU32::new(0));
+    let counter = calls.clone();
+    options.on_reauthenticate = Some(Arc::new(move |_: &Session| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let session = connected(options.clone());
+    {
+        let mut behaviour = host.behaviour.lock().unwrap();
+        behaviour.reject_resume = true;
+        behaviour.drop_at_proof = true;
+    }
+    host.drop_connections();
+    until("the failed handshake", || host.count(ProtocolOpCode::SESSION_PROOF.0) >= 2);
+    session.wait_until_ready(Some(WAIT)).unwrap();
+    assert!(session.state().is_encrypted());
+    echo(&session, b"password");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.count(ProtocolOpCode::SESSION_PROOF.0), 3);
+
+    // The same when the first handshake of all was cut.
+    host.behaviour.lock().unwrap().drop_at_proof = true;
+    let session = Session::new(options).unwrap();
+    assert_eq!(session.connect_with_resume().unwrap_err().code, StatusCode::Unavailable);
+    session.wait_until_ready(Some(WAIT)).unwrap();
+    assert!(session.state().is_encrypted());
+    echo(&session, b"password");
+    assert!(host.saw_no_plaintext());
+}
+
+#[test]
+fn a_session_that_only_connects_is_only_reopened() {
+    let host = Host::start();
+    let session = Session::new(reconnecting(&host)).unwrap();
+    session.connect().unwrap();
+    until("the connection", || host.connections() == 1);
+    host.drop_connections();
+    until("the next one", || host.connections() == 1);
+    session.wait_until_ready(Some(WAIT)).unwrap();
+    echo(&session, b"plain");
+    assert_eq!(host.count(ProtocolOpCode::SESSION_INIT.0), 0);
+}
+
+#[test]
+fn a_panicking_hook_counts_as_a_failed_attempt() {
+    let host = Host::start();
+    let mut options = reconnecting(&host);
+    options.max_reconnect_attempts = 3;
+    let calls = Arc::new(AtomicU32::new(0));
+    let counter = calls.clone();
+    options.on_resumed = Some(Arc::new(move |_: &Session| {
+        assert!(counter.fetch_add(1, Ordering::SeqCst) != 0, "expected in this test");
+        Ok(())
+    }));
+    let session = connected(options.clone());
+    host.drop_connections();
+    until("the second attempt", || calls.load(Ordering::SeqCst) == 2);
+    session.wait_until_ready(Some(WAIT)).unwrap();
+    echo(&session, b"recovered");
+    session.disconnect(); // the host remembers one session only
+
+    options.on_resumed = Some(Arc::new(|_: &Session| panic!("expected in this test")));
+    let session = connected(options);
+    let ends = events(|tx| session.on_disconnected(move |e| tx.send(e.message.clone()).unwrap()));
+    host.drop_connections();
+    ends.recv_timeout(WAIT).unwrap();
+    let error = session.wait_until_ready(Some(WAIT)).unwrap_err();
+    assert!(error.message.contains("3 attempt"), "{}", error.message);
+}
+
+#[test]
+fn a_panic_over_a_trusted_key_changes_nothing() {
+    let host = Host::start();
+    let mut options = host.options();
+    options.on_server_key_trusted = Some(Arc::new(|_: &[u8; 32]| panic!("expected in this test")));
+    options.keep_alive_interval = Some(ms(10));
+    options.keep_alive_timeout = ms(50);
+    let session = connected(options);
+    echo(&session, b"fine");
+    host.behaviour.lock().unwrap().ignore_pings = true;
+    let error = session.request::<Packet>(&Packet::new(SILENT, b"")).unwrap_err();
+    assert_eq!(error.details.reason, ProtocolReason::KEEPALIVE_FAILED);
+}
+
+#[test]
+fn keep_alive_lets_a_slow_hook_finish() {
+    let host = Host::start();
+    let mut options = reconnecting(&host);
+    options.keep_alive_interval = Some(ms(20));
+    options.keep_alive_miss_threshold = 2;
+    let calls = Arc::new(AtomicU32::new(0));
+    let (counter, pings) = (calls.clone(), host.seen.clone());
+    options.on_resumed = Some(Arc::new(move |session: &Session| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        pings.lock().unwrap().clear();
+        for _ in 0..10 {
+            session.request::<Packet>(&Packet::new(ECHO, b"loading"))?;
+            thread::sleep(ms(20));
+        }
+        let pings = pings.lock().unwrap().iter().filter(|o| **o == ProtocolOpCode::SYSTEM_TIMESYNC.0).count();
+        assert!(pings > 0, "a dead connection would go unnoticed");
+        Ok(())
+    }));
+    let session = connected(options);
+    let ends = events(|tx| session.on_disconnected(move |e| tx.send(e.details.reason).unwrap()));
+    host.drop_connections();
+    assert_ne!(ends.recv_timeout(WAIT).unwrap(), ProtocolReason::KEEPALIVE_FAILED);
+    session.wait_until_ready(Some(WAIT)).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(ends.try_iter().count(), 0);
+}
+
+#[test]
+fn a_connection_lost_during_a_resume_is_replaced_by_the_caller() {
+    let host = Host::start();
+    let hooks = Arc::new(AtomicU32::new(0));
+    let mut options = reconnecting(&host);
+    let (resumed, reauthenticated) = (hooks.clone(), hooks.clone());
+    options.on_resumed = Some(Arc::new(move |_: &Session| {
+        resumed.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    options.on_reauthenticate = Some(Arc::new(move |_: &Session| {
+        reauthenticated.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let cases: [(fn(&mut Behaviour), _); 2] = [
+        (|b| b.drop_at_resume = true, ProtocolReason::NETWORK_ERROR),
+        (|b| b.reject_resume = true, ProtocolReason::SESSION_EXPIRED),
+    ];
+    for (behave, reason) in cases {
+        *host.behaviour.lock().unwrap() = Behaviour::default();
+        let first = connected(host.options());
+        first.disconnect();
+        behave(&mut host.behaviour.lock().unwrap());
+        for _ in 0..20 {
+            let session = Session::with_state(options.clone(), first.state()).unwrap();
+            let ends = events(|tx| session.on_disconnected(move |e| tx.send(e.code).unwrap()));
+            let outcome = session.connect_with_resume().unwrap();
+            assert_eq!(outcome, ConnectOutcome { resumed: false, reason });
+            echo(&session, b"fresh");
+            session.disconnect();
+            assert_eq!(ends.recv_timeout(WAIT).unwrap(), StatusCode::Cancelled, "the replaced one is no event");
+        }
+    }
+    assert_eq!(hooks.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_connection_that_cannot_be_replaced_counts_as_lost() {
+    let host = Host::start();
+    let first = connected(host.options());
+    first.disconnect();
+
+    // Accepts one connection, drops it at the resume and is gone.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut options = reconnecting(&host);
+    options.url = format!("tcp://{}", listener.local_addr().unwrap());
+    options.connect_timeout = ms(500);
+    options.reconnect_interval = Duration::from_secs(60);
+    thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        drop(listener);
+        std::io::Read::read_exact(&mut stream, &mut [0; 2]).unwrap();
+    });
+    let session = Session::with_state(options, first.state()).unwrap();
+    let ends = events(|tx| session.on_disconnected(move |e| tx.send(e.code).unwrap()));
+    assert!(session.connect_with_resume().is_err());
+    assert_eq!(ends.recv_timeout(WAIT).unwrap(), StatusCode::Unavailable);
+    let error = session.wait_until_ready(Some(ms(1))).unwrap_err();
+    assert!(error.message.contains("did not reconnect in time"), "a recovery must be running: {}", error.message);
+    session.disconnect();
+    assert_eq!(ends.try_iter().count(), 0, "reported twice");
+}
+
+#[test]
+fn disconnecting_ends_the_pause_before_a_retry() {
+    let host = Host::start();
+    let session = connected(host.options());
+    let options = RequestOptions {
+        timeout: Some(ms(20)),
+        retry_count: 1,
+        retry_delay: Duration::from_secs(60),
+        ..Default::default()
+    };
+    let waiting = {
+        let session = session.clone();
+        thread::spawn(move || session.request_with::<Packet>(&Packet::new(SILENT, b""), &options))
+    };
+    until("the request to arrive", || host.count(SILENT) == 1);
+    thread::sleep(ms(100)); // the attempt has timed out
+    let started = Instant::now();
+    session.disconnect();
+    session.connect_with_resume().unwrap();
+    assert_eq!(waiting.join().unwrap().unwrap_err().code, StatusCode::Cancelled);
+    assert!(started.elapsed() < WAIT);
+    echo(&session, b"next");
+    assert_eq!(host.count(SILENT), 1, "a cancelled request must not be sent again");
+}
+
+#[test]
+fn disconnecting_cancels_requests_that_wait_for_a_reconnect() {
+    let host = Host::start();
+    let mut options = reconnecting(&host);
+    options.reconnect_interval = Duration::from_secs(60);
+    options.request_timeout = WAIT;
+    let session = connected(options);
+    host.drop_connections();
+    until("the loss", || !session.is_connected());
+    let waiting = {
+        let session = session.clone();
+        thread::spawn(move || session.request::<Packet>(&Packet::new(ECHO, b"")))
+    };
+    thread::sleep(ms(100));
+    session.disconnect();
+    assert_eq!(waiting.join().unwrap().unwrap_err().code, StatusCode::Cancelled);
+}
+
+#[test]
+fn disconnecting_ends_a_proof_of_work() {
+    let host = Host::start();
+    host.behaviour.lock().unwrap().pow_difficulty = 60;
+    let session = Session::new(host.options()).unwrap();
+    let waiting = {
+        let session = session.clone();
+        thread::spawn(move || session.connect_with_resume())
+    };
+    until("the request for a puzzle", || host.count(ProtocolOpCode::SYSTEM_CONTROL.0) == 1);
+    thread::sleep(ms(50));
+    session.disconnect();
+    let started = Instant::now();
+    assert_eq!(waiting.join().unwrap().unwrap_err().code, StatusCode::Cancelled);
+    assert!(started.elapsed() < WAIT);
+}
+
+#[test]
+fn a_listener_removed_by_an_earlier_one_hears_nothing_more() {
+    let host = Host::start();
+    let session = connected(host.options());
+    let second = Arc::new(std::sync::Mutex::new(None::<Subscription>));
+    let remove = second.clone();
+    let done = events(|tx| {
+        session.on_opcode(PUSH, move |p| {
+            remove.lock().unwrap().take();
+            tx.send(p.payload[0]).unwrap();
+        })
+    });
+    let calls = Arc::new(AtomicU32::new(0));
+    let counter = calls.clone();
+    *second.lock().unwrap() = Some(session.on_opcode(PUSH, move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    session.send(&Packet::new(PUSH_THREE, b"")).unwrap();
+    (0..3).for_each(|i| assert_eq!(done.recv_timeout(WAIT).unwrap(), i));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

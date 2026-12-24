@@ -38,6 +38,33 @@ static void ignore_packet(const nalix_packet_t* packet, void* user_data) {
     (void)user_data;
 }
 
+static nalix_status_t accept_reconnect(nalix_session_t* session, void* user_data) {
+    (void)session;
+    (void)user_data;
+    return NALIX_OK;
+}
+
+/* Two callbacks of one event: the first destroys the session, so the second must not run. */
+typedef struct {
+    nalix_session_t* session;
+    volatile int returned; /* the main thread has left the library */
+    volatile int destroyed;
+    volatile int late;
+} teardown_t;
+
+static void destroy_session(int32_t state, void* user_data) {
+    teardown_t* teardown = user_data;
+    if (state != NALIX_STATE_SHUTDOWN) return;
+    while (!teardown->returned) {
+    }
+    nalix_session_destroy(teardown->session);
+    teardown->destroyed = 1;
+}
+
+static void too_late(int32_t state, void* user_data) {
+    if (state == NALIX_STATE_SHUTDOWN) ((teardown_t*)user_data)->late = 1;
+}
+
 static void echo(nalix_session_t* session, size_t size) {
     size_t total = size + 4;
     uint8_t* payload = malloc(total);
@@ -110,6 +137,74 @@ static void typed(nalix_session_t* session) {
     }
     CHECK(last && seen == 50);
     nalix_stream_close(items);
+}
+
+/* A struct of the size this program knows is neither overrun nor read beyond. */
+static void struct_sizes(void) {
+    struct {
+        nalix_config_t config;
+        uint8_t after[64];
+    } guarded;
+    nalix_session_t* session = NULL;
+    nalix_request_options_t options = {0};
+    size_t i, size;
+    int old;
+    options.struct_size = sizeof options;
+    for (old = 0; old < 2; old++) {
+        memset(&guarded, 0xAA, sizeof guarded);
+        if (old) {
+            (nalix_config_init)(&guarded.config, "tcp://127.0.0.1:1"); /* the function, as in 0.3.0 */
+        } else {
+            nalix_config_init(&guarded.config, "tcp://127.0.0.1:1");
+        }
+        size = guarded.config.struct_size;
+        CHECK(old ? size <= sizeof guarded.config : size == sizeof guarded.config);
+        for (i = 0; i < sizeof guarded.after; i++) CHECK(guarded.after[i] == 0xAA);
+        CHECK(nalix_session_create(&guarded.config, &session) == NALIX_OK);
+        CHECK(nalix_session_request_with(session, 1, NULL, 0, NULL, NULL) == NALIX_UNAVAILABLE);
+        CHECK(nalix_session_request_with(session, 1, NULL, 0, &options, NULL) == NALIX_UNAVAILABLE);
+        nalix_session_destroy(session);
+    }
+    guarded.config.struct_size = sizeof guarded.config + 8;
+    CHECK(nalix_session_create(&guarded.config, &session) == NALIX_INVALID_ARGUMENT && session == NULL);
+}
+
+static void channels_and_callbacks(void) {
+    nalix_config_t config;
+    nalix_session_t* session = NULL;
+    nalix_stream_t* pushes = NULL;
+    nalix_packet_t packet;
+    teardown_t teardown = {NULL, 0, 0, 0};
+    int waits = 0;
+
+    nalix_config_init(&config, "tcp://127.0.0.1:1");
+    CHECK(nalix_session_create(&config, &session) == NALIX_OK);
+    CHECK(nalix_session_create(&config, &teardown.session) == NALIX_OK);
+    CHECK(nalix_session_on_resumed(session, accept_reconnect, NULL) == NALIX_OK);
+    CHECK(nalix_session_on_reauthenticate(session, accept_reconnect, NULL) == NALIX_OK);
+    CHECK(nalix_session_on_reauthenticate(session, NULL, NULL) == NALIX_OK);
+    CHECK(nalix_session_add_root_certificate(session, (const uint8_t*)"no", 2) == NALIX_INVALID_ARGUMENT);
+    CHECK(nalix_session_send_with(session, 1, NULL, 0, 7, NALIX_ENCRYPT_NEVER, NULL) == NALIX_UNAVAILABLE);
+    CHECK(nalix_session_channel(session, 0x10000, 0, &pushes) == NALIX_INVALID_ARGUMENT && pushes == NULL);
+    CHECK(nalix_session_channel(session, NALIX_ANY_OPCODE, 10, &pushes) == NALIX_OK);
+    CHECK(nalix_stream_next_timeout(pushes, 0, &packet) == NALIX_DEADLINE_EXCEEDED && packet.payload_len == 0);
+
+    CHECK(nalix_session_on_state(teardown.session, destroy_session, &teardown) == NALIX_OK);
+    CHECK(nalix_session_on_state(teardown.session, too_late, &teardown) == NALIX_OK);
+    CHECK(nalix_session_disconnect(teardown.session) == NALIX_OK);
+    teardown.returned = 1;
+    /* The channel stays empty, so reading it is a portable way to wait. */
+    while (!teardown.destroyed && waits++ < 100) {
+        CHECK(nalix_stream_next_timeout(pushes, 50, &packet) == NALIX_DEADLINE_EXCEEDED);
+    }
+    CHECK(nalix_stream_next_timeout(pushes, 50, &packet) == NALIX_DEADLINE_EXCEEDED);
+    CHECK(teardown.destroyed && !teardown.late);
+
+    nalix_stream_cancel(pushes);
+    CHECK(nalix_stream_next(pushes, &packet) == NALIX_CANCELLED);
+    CHECK(nalix_stream_next(pushes, &packet) == NALIX_FAILED_PRECONDITION);
+    nalix_session_destroy(session);
+    nalix_stream_close(pushes);
 }
 
 static void offline(void) {
@@ -217,6 +312,8 @@ int main(void) {
     const char* names[] = {"NALIX_INTEROP_TCP", "NALIX_INTEROP_WS"};
     size_t i;
     offline();
+    struct_sizes();
+    channels_and_callbacks();
     for (i = 0; i < 2; i++) {
         const char* url = getenv(names[i]);
         if (url) {

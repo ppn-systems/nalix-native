@@ -23,13 +23,12 @@ pub trait FrameTransport: Send {
     fn begin_close(&mut self) -> Result<()>;
 }
 
-/// Opens the transport named by the URL scheme.
-pub fn open(options: &SessionOptions) -> Result<Box<dyn FrameTransport>> {
+/// Opens the transport named by the URL scheme. Looking up the host name is not bound by `deadline`.
+pub fn open(options: &SessionOptions, deadline: Instant) -> Result<Box<dyn FrameTransport>> {
     let invalid =
         |what: &str| NalixError::new(StatusCode::InvalidArgument, format!("Invalid URL {}: {what}", options.url));
     let uri: Uri = options.url.parse().map_err(|_| invalid("cannot be parsed"))?;
     let host = uri.host().ok_or_else(|| invalid("no host"))?;
-    let deadline = Instant::now() + options.connect_timeout;
 
     match uri.scheme_str() {
         Some("tcp") => {

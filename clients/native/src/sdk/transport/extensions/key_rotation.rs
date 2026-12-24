@@ -27,10 +27,10 @@ fn switch_over(
         p.header.sequence_id == sequence_id && ControlMessage::from_packet(p).is_some_and(|c| c.control_type == ack)
     };
     let exchange = Exchange {
-        timeout,
         encrypt: Some(true), // the host refuses these in plaintext
         predicate: Some(Box::new(is_ack)),
         after_send: Box::new(switch),
+        ..Exchange::new(timeout)
     };
     core.exchange(&packet, exchange).map(drop)
 }

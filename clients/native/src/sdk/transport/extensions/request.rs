@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::Result;
 use crate::sdk::options::{RequestBudget, RequestOptions};
-use crate::sdk::transport::internal::core::{Core, Exchange};
+use crate::sdk::transport::internal::core::{disconnected, Core, Exchange};
 use crate::sdk::transport::internal::pending_requests::Predicate;
 use crate::sdk::transport::internal::reconnect::jitter;
 
@@ -14,6 +14,7 @@ pub type Matcher = Arc<dyn Fn(&Packet) -> bool + Send + Sync>;
 /// reply to an earlier one still completes the request. Matches RequestExtensions.RequestAsync.
 pub fn request(core: &Core, packet: Packet, options: &RequestOptions, matches: Option<Matcher>) -> Result<Packet> {
     let budget = RequestBudget::new(options, core.options.request_timeout);
+    let epoch = core.epoch();
     core.wait_until_ready(Some(budget.attempt_timeout()))?;
 
     let packet = core.stamp(packet);
@@ -26,7 +27,8 @@ pub fn request(core: &Core, packet: Packet, options: &RequestOptions, matches: O
             Err(error) => error,
         };
         match budget.retry_delay(retry, &error, jitter()) {
-            Some(delay) => std::thread::sleep(delay),
+            Some(delay) if core.signal().sleep_while_epoch(epoch, delay) => {}
+            Some(_) => return Err(disconnected()),
             None => return Err(error),
         }
         retry += 1;

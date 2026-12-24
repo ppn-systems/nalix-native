@@ -5,7 +5,7 @@ How to use the crate [`nalix-native`](../../clients/native), whose library is na
 
 ```toml
 [dependencies]
-nalix-native = "0.3"
+nalix-native = "0.4"
 ```
 
 ## Sessions
@@ -29,6 +29,39 @@ fn hello() -> nalix::Result<()> {
 
 Calls block. A `Session` is cheap to clone and can be used from any thread, so requests run in parallel without an async
 runtime.
+
+`disconnect()` waits until what was sent has left, and ends every call that waits on another thread, a connect among them,
+with `CANCELLED`. Dropping the last `Session` does the same in the background, so call `disconnect()` before the process
+exits.
+
+## Reconnects
+
+With `auto_reconnect` a lost connection is opened again and the session resumed. A session that was authenticated once
+never comes back without authentication. When the server does not know the session any more, a handshake makes a new one,
+and the server has forgotten who you are: log in again in `on_reauthenticate`.
+
+```rust
+use std::sync::Arc;
+use nalix::{NalixError, Session, SessionOptions, StatusCode};
+use crate::packets::{LoginReply, LoginRequest, LoginStatus};
+
+fn options() -> SessionOptions {
+    let mut options = SessionOptions::new("wss://example.com/ws/");
+    options.auto_reconnect = true;
+    options.on_reauthenticate = Some(Arc::new(|session: &Session| {
+        let login = LoginRequest { user: "ana".into(), password: "secret".into(), ..Default::default() };
+        let reply: LoginReply = session.request(&login)?;
+        if reply.status == LoginStatus::ACCEPTED {
+            return Ok(());
+        }
+        Err(NalixError::new(StatusCode::Unauthenticated, "The login was refused"))
+    }));
+    options
+}
+```
+
+Requests of other threads wait until the hook has returned. An error or a panic in it counts as a failed attempt, and the
+next one follows.
 
 ## Packets
 
@@ -68,6 +101,10 @@ fn chat(session: &Session) -> nalix::Result<()> {
 - `Packet` is the raw form and works in the same places: `session.request::<Packet>(&login)`.
 - A `channel` collects pushes instead of calling back. Its `try_receive` never blocks, so a game loop can read it every
   frame. Streams and channels end when the connection does.
+- `cancel_handle()` of a stream or channel ends it from another thread: `next()` or `receive()` stops waiting with
+  `CANCELLED`, and the session goes on.
+- `collect` leaves out a last packet that only ends the stream (`IPacketStreamTerminator` on the server). `stream` yields
+  it; `StreamMessage::is_terminator` tells.
 
 What the members of a packet become is in the [type mapping](../type-mapping.md).
 
@@ -82,6 +119,8 @@ What the members of a packet become is in the [type mapping](../type-mapping.md)
 | `RequestWithStreamAsync` | `request_with_stream`, `request_with_streams` |
 | `SubscribeChannel` | `channel`, `channel_opcode` |
 | `AwaitPacketAsync` | `wait_for` |
+| `OnResumedAsync`, `OnReauthenticateAsync` | `on_resumed`, `on_reauthenticate` in `SessionOptions` |
+| `CancellationToken` | `disconnect` for the whole session, `cancel_handle` for a stream or channel; requests have timeouts |
 | `On<T>`, `OnOnce` | `on`, `once`, `on_opcode`, `once_opcode`, `on_packet` |
 | `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | `on_state_change`, `on_disconnected`, `on_ready`, `on_error` |
 

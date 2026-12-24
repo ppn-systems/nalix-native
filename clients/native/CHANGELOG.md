@@ -1,6 +1,51 @@
 # Changelog
 
-## 0.3.0 - Unreleased
+## 0.4.0 - Unreleased
+
+### Breaking
+
+- `StreamMessage` has a method `is_terminator`, with a default. `collect`, `collect_with` and `request_with_stream` leave
+  out a last packet for which it is true, as `CollectStreamAsync` of the C# SDK does.
+- `wait_until_ready`, and requests that wait for a reconnect, fail with `CANCELLED` instead of `UNAVAILABLE` when the
+  session is disconnected meanwhile.
+- A connection that `connect_with_resume` replaces itself after a failed resume is not reported by `on_disconnected` any
+  more, as in the C# SDK. It is reported when it cannot be replaced.
+
+### Added
+
+- `packet_messages!` takes a section `; stream_terminated:` for packets with a field `is_terminator`.
+- `cancel_handle()` ends a stream or channel from another thread without closing the session.
+- `request_opcode`, `stream_opcode` and `collect_opcode`, for bindings that know the opcode only at run time, and
+  `PacketStream::next_timeout`, which reads without ending the stream when nothing arrives.
+- `disconnect()` ends a running connect at once, name lookup and proof of work included. `connect_timeout` covers the name
+  lookup too.
+- C ABI: `nalix_session_on_resumed` and `nalix_session_on_reauthenticate`, to log in again during a reconnect.
+- C ABI: `nalix_session_channel`, `nalix_stream_next_timeout` and `nalix_stream_cancel`.
+- C ABI: `nalix_session_request_with` with retries, a deadline and encryption; `nalix_session_send_with` with encryption and
+  a sequence id.
+- C ABI: `nalix_session_add_root_certificate`, for `wss://` with a private certificate authority.
+- C ABI: `nalix_config_init_sized`. `nalix_config_init` is now a macro that passes the size of the struct, so that a newer
+  library works with programs built earlier. Programs built with 0.3.0 keep working.
+
+### Fixed
+
+- After a failed handshake during a reconnect, or when the very first handshake was cut, the session came back without
+  authentication and sent requests in plaintext.
+- `wss://` lost a healthy connection when a large packet was being sent while the server was sending.
+- `connect_with_resume` with `auto_reconnect` failed when the connection was lost during the resume.
+- Keep-alive ended the connection while a slow `on_resumed` or `on_reauthenticate` was still running.
+- A panic in a reconnect hook left the session reconnecting for ever, and one in `on_server_key_trusted` stopped the
+  keep-alive.
+- Packets sent just before the last `Session` was dropped could be lost, and with keep-alive the connection stayed open
+  until the next ping.
+- `disconnect()` did not end the pause of a request before its retry, which was then sent on the next connection.
+- A second `connect()` that waited for a running one opened the connection again after `disconnect()`.
+- Dropping a subscription whose listener owned another subscription hung.
+- A listener removed by an earlier listener was still called for the same event. In C, a callback could run after another
+  one had destroyed the session.
+- Every detached subscription, and so every session with a C callback, leaked a little memory.
+
+## 0.3.0 - 2026-12-22
 
 The first version of the client in Rust. It replaces the client written in C and targets **Nalix 14.4.5**.
 

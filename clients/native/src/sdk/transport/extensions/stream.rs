@@ -5,7 +5,7 @@ use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::options::{CollectOptions, StreamOptions};
 use crate::sdk::transport::internal::core::Core;
-use crate::sdk::transport::internal::packet_routes::Route;
+use crate::sdk::transport::internal::packet_routes::{no_packet, CancelHandle, Route};
 
 /// Tells the last packet of a stream.
 type EndTest<T> = Box<dyn Fn(&T) -> bool + Send>;
@@ -26,12 +26,40 @@ impl<T: FromPacket> PacketStream<T> {
             return Ok(None);
         }
         let quiet = self.inactivity_timeout.and_then(|t| Instant::now().checked_add(t));
-        let result = self.route.receive(deadline.into_iter().chain(quiet).min()).and_then(T::from_packet);
+        let received = self.route.receive(deadline.into_iter().chain(quiet).min());
+        self.accept(received)
+    }
+
+    /// The next item, or None after the last one. Unlike the iterator it does not end the stream when nothing arrives
+    /// within `timeout`, which is DEADLINE_EXCEEDED: it can be read again.
+    pub fn next_timeout(&mut self, timeout: Duration) -> Result<Option<T>> {
+        if self.done {
+            return Ok(None);
+        }
+        match self.route.poll(Instant::now().checked_add(timeout)) {
+            Ok(None) => Err(no_packet()),
+            received => self.accept(received.and_then(|packet| packet.ok_or_else(no_packet))),
+        }
+    }
+
+    fn accept(&mut self, received: Result<Packet>) -> Result<Option<T>> {
+        let result = received.and_then(T::from_packet);
         self.done = match &result {
             Ok(item) => (self.is_end)(item),
             Err(_) => true,
         };
         result.map(Some)
+    }
+}
+
+impl<T> PacketStream<T> {
+    /// Ends the stream from another thread.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.route.cancel_handle()
+    }
+
+    pub(crate) fn into_route(self) -> Route {
+        self.route
     }
 }
 
@@ -53,6 +81,12 @@ pub struct StreamShape<T> {
 impl<T: FromPacket> StreamShape<T> {
     pub fn until(is_end: impl Fn(&T) -> bool + Send + 'static) -> Self {
         Self { opcode: T::ACCEPTED_OPCODE, is_end: Box::new(is_end) }
+    }
+}
+
+impl StreamShape<Packet> {
+    pub fn raw(opcode: Option<u16>, is_end: impl Fn(&Packet) -> bool + Send + 'static) -> Self {
+        Self { opcode, is_end: Box::new(is_end) }
     }
 }
 

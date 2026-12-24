@@ -17,6 +17,12 @@ pub trait FromPacket: Sized + 'static {
 /// A type that arrives as one of many. Counterpart of IPacketStreamable.
 pub trait StreamMessage: FromPacket {
     fn is_end_of_stream(&self) -> bool;
+
+    /// Whether a packet that ends the stream carries no item. Collecting calls leave it out. Counterpart of
+    /// IPacketStreamTerminator.
+    fn is_terminator(&self) -> bool {
+        false
+    }
 }
 
 impl ToPacket for Packet {
@@ -82,10 +88,11 @@ pub fn decode_message<T, E: std::fmt::Display>(
 }
 
 /// Lets sessions send and receive types that NxProto generates. The generated file `packets_client.rs` calls it for all of
-/// them. Those after `stream:` have a field `is_end_of_stream` and can be streamed.
+/// them. Those after `stream:` have a field `is_end_of_stream` and can be streamed; those after `stream_terminated:` also
+/// have a field `is_terminator`.
 ///
 /// ```ignore
-/// nalix::packet_messages!(LoginRequest, LoginReply; stream: HistoryItem);
+/// nalix::packet_messages!(LoginRequest, LoginReply; stream: HistoryItem; stream_terminated: SearchHit);
 /// ```
 #[macro_export]
 macro_rules! packet_messages {
@@ -113,7 +120,7 @@ macro_rules! packet_messages {
             }
         }
     };
-    ($($message:ty),* $(,)? $(; stream: $($item:ty),+ $(,)?)?) => {
+    ($($message:ty),* $(,)? $(; stream: $($item:ty),+ $(,)?)? $(; stream_terminated: $($last:ty),+ $(,)?)?) => {
         $($crate::packet_messages!(@packet $message);)*
         $($(
             $crate::packet_messages!(@packet $item);
@@ -121,6 +128,19 @@ macro_rules! packet_messages {
             impl $crate::StreamMessage for $item {
                 fn is_end_of_stream(&self) -> bool {
                     self.is_end_of_stream
+                }
+            }
+        )+)?
+        $($(
+            $crate::packet_messages!(@packet $last);
+
+            impl $crate::StreamMessage for $last {
+                fn is_end_of_stream(&self) -> bool {
+                    self.is_end_of_stream
+                }
+
+                fn is_terminator(&self) -> bool {
+                    self.is_terminator
                 }
             }
         )+)?

@@ -17,7 +17,7 @@ const MAX_FRAMES_PER_ROUND: usize = 64;
 /// Receives what happens on a connection, on its I/O thread. Must not block.
 pub trait ConnectionHandler: Send {
     fn on_frame(&self, frame: &[u8]);
-    /// The connection ended without [`Connection::close`] or [`Connection::abandon`].
+    /// The connection ended although this side had not let go of it.
     fn on_lost(&self, error: NalixError);
 }
 
@@ -90,12 +90,20 @@ impl Connection {
             mailbox = self.shared.finished.wait_timeout(mailbox, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
+
+    /// As [`close`](Self::close), but does not wait: the I/O thread finishes on its own.
+    pub fn release(self, timeout: Duration) {
+        self.shared.lock().close_by = Some(Instant::now() + timeout);
+        self.shared.wake();
+    }
 }
 
 impl Drop for Connection {
-    /// Lets go of the connection at once. The handler hears nothing more.
+    /// Lets go of the connection at once, unless it is closing already. The handler hears nothing more.
     fn drop(&mut self) {
-        self.shared.lock().abandoned = true;
+        let mut mailbox = self.shared.lock();
+        mailbox.abandoned = mailbox.close_by.is_none();
+        drop(mailbox);
         self.shared.wake();
     }
 }
@@ -180,18 +188,49 @@ impl IoLoop {
                 self.handler.on_frame(&frame);
                 received += 1;
             }
-            if received == MAX_FRAMES_PER_ROUND {
-                continue; // more may be buffered already; send in between
-            }
-
             let timeout = self.shared.lock().close_by.map(|by| by.saturating_duration_since(Instant::now()));
             if timeout.is_some_and(|t| t.is_zero()) {
                 return Ok(());
+            }
+            if received == MAX_FRAMES_PER_ROUND {
+                continue; // more may be buffered already; send in between
             }
             let interest = Event::new(0, true, !flushed);
             self.shared.poller.modify(self.transport.socket(), interest).map_err(failed)?;
             events.clear();
             self.shared.poller.wait(&mut events, timeout).map_err(failed)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::mpsc::{channel, Sender};
+
+    use super::*;
+    use crate::sdk::transport::internal::tcp_transport::TcpTransport;
+
+    /// Disconnects its channel when the I/O thread has ended.
+    struct Alive(#[allow(dead_code)] Sender<()>);
+
+    impl ConnectionHandler for Alive {
+        fn on_frame(&self, _: &[u8]) {}
+        fn on_lost(&self, _: NalixError) {}
+    }
+
+    #[test]
+    fn a_released_connection_ends_although_the_peer_keeps_it() {
+        let peer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let transport =
+            TcpTransport::connect("127.0.0.1", peer.local_addr().unwrap().port(), deadline, 1 << 20).unwrap();
+        let (alive, ended) = channel::<()>();
+        let connection = Connection::start(Box::new(transport), Box::new(Alive(alive))).unwrap();
+        let _kept = peer.accept().unwrap();
+        connection.send(vec![0; 4 << 20]).unwrap(); // more than the socket takes
+        connection.release(Duration::from_millis(50));
+        let end = ended.recv_timeout(Duration::from_secs(5)).unwrap_err();
+        assert_eq!(end, std::sync::mpsc::RecvTimeoutError::Disconnected);
     }
 }

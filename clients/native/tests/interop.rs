@@ -52,6 +52,8 @@ fn typed(session: &Session) {
     let request = packets::CountPacket { value: 50, ..Default::default() };
     let items: Vec<packets::CountPacket> = session.collect(&request).unwrap();
     assert!(items.iter().map(|i| i.value).eq(0..50));
+    let nothing = packets::CountPacket { value: 0, ..Default::default() };
+    assert_eq!(session.collect::<packets::CountPacket>(&nothing).unwrap().len(), 0, "only a terminator came");
     let stream = session.stream::<packets::CountPacket>(&request).unwrap();
     assert!(stream.map(|i| i.unwrap().value).eq(0..50));
 }

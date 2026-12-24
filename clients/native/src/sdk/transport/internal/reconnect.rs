@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Weak};
 
 use super::core::Core;
@@ -64,10 +65,12 @@ fn run(weak: Weak<Core>, epoch: u64) {
 
 fn attempt_once(core: &Arc<Core>, epoch: u64) -> Result<()> {
     core.connect(Some(epoch))?;
-    if !core.with_state(|s| s.can_resume() || s.is_encrypted()) {
-        return Ok(()); // the session was never authenticated
+    if !core.requires_authentication() {
+        return Ok(());
     }
     let outcome = resume::connect_with_resume(core, Some(epoch))?;
     let hook = if outcome.resumed { &core.options.on_resumed } else { &core.options.on_reauthenticate };
-    hook.as_ref().map_or(Ok(()), |hook| hook(&Session::from_core(core.clone())))
+    let Some(hook) = hook else { return Ok(()) };
+    catch_unwind(AssertUnwindSafe(|| hook(&Session::from_core(core.clone()))))
+        .unwrap_or_else(|_| Err(NalixError::new(StatusCode::Internal, "The reconnect hook panicked")))
 }

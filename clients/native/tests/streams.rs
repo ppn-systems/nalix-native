@@ -382,3 +382,190 @@ fn every_connection_ends_with_one_event() {
     assert!(ends.try_recv().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+/// The last of the five packets of COUNT carries no item.
+#[derive(Debug, PartialEq)]
+struct Terminated {
+    value: u8,
+    is_end_of_stream: bool,
+    is_terminator: bool,
+}
+
+impl Terminated {
+    const OPCODE: u16 = COUNT;
+    const MIN_SIZE: usize = 7;
+
+    fn new(value: u8) -> Self {
+        Self { value, is_end_of_stream: value == 4, is_terminator: value == 4 }
+    }
+
+    fn encode(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+        buf[6] = self.value;
+        Ok(7)
+    }
+
+    fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
+        Ok(Self::new(buf[6]))
+    }
+}
+
+/// Comes back as it was sent.
+#[derive(Debug, PartialEq)]
+struct Reflected {
+    is_end_of_stream: bool,
+    is_terminator: bool,
+}
+
+impl Reflected {
+    const OPCODE: u16 = ECHO;
+    const MIN_SIZE: usize = 8;
+
+    fn encode(&self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+        buf[6..8].copy_from_slice(&[self.is_end_of_stream.into(), self.is_terminator.into()]);
+        Ok(8)
+    }
+
+    fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
+        Ok(Self { is_end_of_stream: buf[6] != 0, is_terminator: buf[7] != 0 })
+    }
+}
+
+/// The last ITEM behind a header.
+#[derive(Debug, PartialEq)]
+struct LastItem {
+    is_end_of_stream: bool,
+    is_terminator: bool,
+}
+
+impl LastItem {
+    const OPCODE: u16 = ITEM;
+    const MIN_SIZE: usize = 7;
+
+    fn encode(&self, _: &mut [u8]) -> std::result::Result<usize, String> {
+        Err("only received".into())
+    }
+
+    fn decode(buf: &[u8]) -> std::result::Result<Self, String> {
+        Ok(Self { is_end_of_stream: buf[6] == 2, is_terminator: buf[6] == 2 })
+    }
+}
+
+packet_messages!(; stream_terminated: Terminated, LastItem);
+
+mod sections {
+    use super::*;
+    // Every section at once, as NxProto writes them.
+    #[derive(Debug)]
+    pub struct Plain;
+    #[derive(Debug)]
+    pub struct Streamed {
+        pub is_end_of_stream: bool,
+    }
+    macro_rules! codec {
+        ($name:ident, $value:expr) => {
+            impl $name {
+                const OPCODE: u16 = 0;
+                const MIN_SIZE: usize = 6;
+                fn encode(&self, _: &mut [u8]) -> std::result::Result<usize, String> {
+                    Ok(6)
+                }
+                fn decode(_: &[u8]) -> std::result::Result<Self, String> {
+                    Ok($value)
+                }
+            }
+        };
+    }
+    codec!(Plain, Self);
+    codec!(Streamed, Self { is_end_of_stream: true });
+    packet_messages! {
+        Plain,
+        ; stream:
+        Streamed,
+        ; stream_terminated:
+        Reflected,
+    }
+}
+
+#[test]
+fn collecting_leaves_out_a_terminator() {
+    let host = Host::start();
+    let session = connected(&host);
+    let request = Terminated::new(5);
+    let items: Vec<Terminated> = session.collect(&request).unwrap();
+    assert_eq!(items, [0, 1, 2, 3].map(Terminated::new));
+    let streamed = session.stream::<Terminated>(&request).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(streamed, [0, 1, 2, 3, 4].map(Terminated::new), "a stream yields it");
+
+    let empty = Reflected { is_end_of_stream: true, is_terminator: true };
+    assert_eq!(session.collect::<Reflected>(&empty).unwrap(), []);
+    let one = Reflected { is_end_of_stream: true, is_terminator: false };
+    assert_eq!(session.collect::<Reflected>(&one).unwrap(), std::slice::from_ref(&one));
+
+    let (_, items): (Header, Vec<LastItem>) = session.request_with_stream(&Start { value: 0 }, WAIT).unwrap();
+    assert_eq!(items.len(), 2);
+
+    assert!(!sections::Streamed { is_end_of_stream: true }.is_terminator());
+    assert!(sections::Plain.to_packet().is_ok());
+}
+
+#[test]
+fn a_waiting_reader_can_be_cancelled_without_the_session() {
+    let host = Host::start();
+    let session = connected(&host);
+    let mut stream =
+        session.stream_until(&Packet::new(SILENT, b""), &StreamOptions::default(), |_: &Packet| false).unwrap();
+    let channel = session.channel_opcode(PUSH, None);
+    let handles = [stream.cancel_handle(), channel.cancel_handle()];
+    let readers = [
+        thread::spawn(move || stream.next().unwrap().unwrap_err().code),
+        thread::spawn(move || channel.receive(None).unwrap_err().code),
+    ];
+    thread::sleep(ms(20));
+    handles.iter().for_each(CancelHandle::cancel);
+    for reader in readers {
+        assert_eq!(reader.join().unwrap(), StatusCode::Cancelled);
+    }
+    session.request::<Packet>(&Packet::new(ECHO, b"")).unwrap();
+
+    // What has arrived is not read any more.
+    let channel = session.channel_opcode(PUSH, None);
+    let all = session.channel_opcode(PUSH, None);
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
+    (0..3).for_each(|_| drop(all.receive(Some(WAIT)).unwrap()));
+    channel.cancel_handle().cancel();
+    assert_eq!(channel.try_receive().unwrap_err().code, StatusCode::Cancelled);
+}
+
+#[test]
+fn raw_calls_take_the_opcode_at_run_time() {
+    let host = Host::start();
+    let session = connected(&host);
+    session.request::<Packet>(&Packet::new(PUSH_THREE, b"")).unwrap();
+    let options = RequestOptions { timeout: Some(ms(100)), ..Default::default() };
+    assert_eq!(session.request_opcode(&Packet::new(ECHO, [1]), ECHO, &options).unwrap().payload, [1]);
+    let error = session.request_opcode(&Packet::new(ECHO, [1]), COUNT, &options).unwrap_err();
+    assert_eq!(error.code, StatusCode::DeadlineExceeded);
+
+    let request = Packet::new(COUNT, [3]);
+    for opcode in [Some(COUNT), None] {
+        let stream = session.stream_opcode(&request, opcode, &StreamOptions::default(), is(2)).unwrap();
+        assert_eq!(values(&stream.collect::<Result<Vec<_>>>().unwrap()), [0, 1, 2]);
+        let packets = session.collect_opcode(&request, opcode, &CollectOptions::default(), is(2)).unwrap();
+        assert_eq!(values(&packets), [0, 1, 2]);
+    }
+}
+
+#[test]
+fn a_stream_goes_on_after_a_read_that_timed_out() {
+    let host = Host::start();
+    let session = connected(&host);
+    let mut stream = session.stream_until(&Packet::new(COUNT, [2]), &StreamOptions::default(), is(2)).unwrap();
+    assert_eq!(stream.next_timeout(WAIT).unwrap().unwrap().payload, [0]);
+    assert_eq!(stream.next_timeout(WAIT).unwrap().unwrap().payload, [1]);
+    for _ in 0..2 {
+        assert_eq!(stream.next_timeout(ms(20)).unwrap_err().code, StatusCode::DeadlineExceeded);
+    }
+    stream.cancel_handle().cancel();
+    assert_eq!(stream.next_timeout(WAIT).unwrap_err().code, StatusCode::Cancelled);
+    assert_eq!(stream.next_timeout(WAIT).unwrap(), None);
+}

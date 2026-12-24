@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use subtle::ConstantTimeEq;
@@ -23,8 +24,9 @@ pub struct HandshakeResult {
 
 /// Runs the authenticated X25519 handshake on an open connection. Matches HandshakeExtensions.HandshakeAsync.
 pub fn handshake(core: &Core) -> Result<HandshakeResult> {
+    let link = core.current_link();
     let result = core.negotiate(|| ClientHandshake::new(core)?.run())?;
-    core.mark_authenticated();
+    core.mark_authenticated(link);
     Ok(result)
 }
 
@@ -50,6 +52,7 @@ struct ClientHandshake<'a> {
     public: [u8; 32],
     nonce: [u8; 32],
     deadline: Instant,
+    epoch: u64,
 }
 
 impl<'a> ClientHandshake<'a> {
@@ -61,6 +64,7 @@ impl<'a> ClientHandshake<'a> {
             secret,
             nonce: secure_random()?,
             deadline: Instant::now() + core.options.connect_timeout,
+            epoch: core.epoch(),
         })
     }
 
@@ -83,7 +87,7 @@ impl<'a> ClientHandshake<'a> {
         if known.is_none() {
             self.core.with_state(|s| s.trusted_server_key = Some(server_public_key));
             if let Some(on_trusted) = &options.on_server_key_trusted {
-                on_trusted(&server_public_key);
+                let _ = catch_unwind(AssertUnwindSafe(|| on_trusted(&server_public_key)));
             }
         }
         Ok(HandshakeResult { session_token, server_public_key })
@@ -105,7 +109,12 @@ impl<'a> ClientHandshake<'a> {
         let request = ControlMessage::new(ControlType::POW_REQUEST, ProtocolReason::NONE).to_packet();
         let reply = self.exchange(request, |p| is(p, ProtocolOpCode::POW_CHALLENGE))?;
         let challenge = ProofOfWorkChallenge::from_packet(&reply)?;
-        let solution = proof_of_work::solve(&challenge, self.deadline)?;
+        let connected = || self.core.check_connected(self.epoch);
+        let keep_going = || Instant::now() < self.deadline && connected().is_ok();
+        let Some(solution) = proof_of_work::solve_while(&challenge, keep_going) else {
+            connected()?;
+            return Err(timed_out());
+        };
         // There is no reply; the next SESSION_INIT follows at once.
         self.core.transmit(&self.core.stamp(challenge.to_proof_packet(solution)), Some(false), |_| {})
     }
@@ -164,10 +173,14 @@ impl<'a> ClientHandshake<'a> {
     fn exchange(&self, packet: Packet, predicate: impl Fn(&Packet) -> bool + Send + 'static) -> Result<Packet> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left < Duration::from_millis(1) {
-            return Err(NalixError::new(StatusCode::DeadlineExceeded, "The handshake timed out"));
+            return Err(timed_out());
         }
         self.core.exchange(&self.core.stamp(packet), Exchange::plaintext(left, predicate))
     }
+}
+
+fn timed_out() -> NalixError {
+    NalixError::new(StatusCode::DeadlineExceeded, "The handshake timed out")
 }
 
 fn is(packet: &Packet, opcode: ProtocolOpCode) -> bool {

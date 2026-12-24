@@ -5,7 +5,7 @@ use crate::abstractions::networking::message::FromPacket;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::transport::internal::core::Core;
-use crate::sdk::transport::internal::packet_routes::{call_filter, Route};
+use crate::sdk::transport::internal::packet_routes::{call_filter, CancelHandle, Route};
 
 /// Pushed packets, queued until they are read. Read it from your own thread or game loop where a callback on the
 /// session's thread is unhandy. It ends when the connection does; subscribe again after a reconnect.
@@ -24,6 +24,15 @@ impl<T: FromPacket> PacketChannel<T> {
     /// The next packet if one is waiting. Never blocks.
     pub fn try_receive(&self) -> Result<Option<T>> {
         self.route.try_receive()?.map(T::from_packet).transpose()
+    }
+
+    /// Ends the channel from another thread.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.route.cancel_handle()
+    }
+
+    pub(crate) fn into_route(self) -> Route {
+        self.route
     }
 }
 

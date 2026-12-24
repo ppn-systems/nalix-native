@@ -50,6 +50,11 @@ pub(super) fn set_last(error: NalixError) {
     LAST.with(|last| *last.borrow_mut() = Some(error));
 }
 
+/// The error behind `code`, if the last failed call on this thread returned that.
+pub(super) fn last(code: i32) -> Option<NalixError> {
+    LAST.with(|last| last.borrow().clone()).filter(|error| error.code as i32 == code)
+}
+
 /// Details of the last failed call on this thread. Code 0 when none has failed.
 ///
 /// # Safety

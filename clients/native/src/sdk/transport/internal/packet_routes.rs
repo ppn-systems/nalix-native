@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::abstractions::networking::packets::Packet;
+use crate::abstractions::networking::protocols::ProtocolReason;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 
 /// Calls a filter of the user's. It runs on the thread that reads the connection, which must outlive a panic in it; that
@@ -44,6 +45,16 @@ impl Inbox {
 
     fn end(&self, error: NalixError) {
         self.lock().ended.get_or_insert(error);
+        self.changed.notify_all();
+    }
+
+    /// Ends without the packets that wait.
+    fn cancel(&self) {
+        let mut queue = self.lock();
+        queue.packets.clear();
+        queue.ended.get_or_insert(
+            NalixError::new(StatusCode::Cancelled, "The stream was cancelled").with_reason(ProtocolReason::CANCELLED),
+        );
         self.changed.notify_all();
     }
 }
@@ -98,7 +109,7 @@ impl PacketRoutes {
         table.next_id += 1;
         let id = table.next_id;
         table.entries.push(Entry { id, accepts, request, inbox: inbox.clone() });
-        Route { routes: self.clone(), id, inbox }
+        Route(CancelHandle { routes: self.clone(), id, inbox })
     }
 
     /// Delivers a packet. Gives it back unless a route claimed it.
@@ -129,6 +140,10 @@ impl PacketRoutes {
         }
     }
 
+    fn remove(&self, id: u64) {
+        self.lock().entries.retain(|e| e.id != id);
+    }
+
     pub fn fail_all(&self, error: &NalixError) {
         for entry in std::mem::take(&mut self.lock().entries) {
             entry.inbox.end(error.clone());
@@ -140,30 +155,52 @@ impl PacketRoutes {
     }
 }
 
-/// The receiving end of a route; dropping it removes the route.
-pub struct Route {
+/// Ends a stream or channel from any thread. Its reader stops waiting and fails with CANCELLED; the session and all
+/// other requests go on.
+#[derive(Clone)]
+pub struct CancelHandle {
     routes: Arc<PacketRoutes>,
     id: u64,
     inbox: Arc<Inbox>,
 }
 
+impl CancelHandle {
+    pub fn cancel(&self) {
+        self.routes.remove(self.id);
+        self.inbox.cancel();
+    }
+}
+
+/// The receiving end of a route; dropping it removes the route.
+pub struct Route(CancelHandle);
+
 impl Route {
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.0.clone()
+    }
+
     /// The next packet. Fails with DEADLINE_EXCEEDED at `deadline`, or with the reason once the route has ended and
     /// everything that arrived before was read.
     pub fn receive(&self, deadline: Option<Instant>) -> Result<Packet> {
-        let mut queue = self.inbox.lock();
+        self.poll(deadline)?.ok_or_else(no_packet)
+    }
+
+    /// As [`receive`](Self::receive), but None when `deadline` has passed.
+    pub fn poll(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
+        let inbox = &self.0.inbox;
+        let mut queue = inbox.lock();
         loop {
             if let Some(packet) = next(&mut queue)? {
-                return Ok(packet);
+                return Ok(Some(packet));
             }
             queue = match deadline {
-                None => self.inbox.changed.wait(queue).unwrap_or_else(|e| e.into_inner()),
+                None => inbox.changed.wait(queue).unwrap_or_else(|e| e.into_inner()),
                 Some(deadline) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return Err(NalixError::new(StatusCode::DeadlineExceeded, "No packet arrived in time"));
+                        return Ok(None);
                     }
-                    self.inbox.changed.wait_timeout(queue, left).unwrap_or_else(|e| e.into_inner()).0
+                    inbox.changed.wait_timeout(queue, left).unwrap_or_else(|e| e.into_inner()).0
                 }
             };
         }
@@ -171,8 +208,12 @@ impl Route {
 
     /// A packet that has already arrived.
     pub fn try_receive(&self) -> Result<Option<Packet>> {
-        next(&mut self.inbox.lock())
+        next(&mut self.0.inbox.lock())
     }
+}
+
+pub fn no_packet() -> NalixError {
+    NalixError::new(StatusCode::DeadlineExceeded, "No packet arrived in time")
 }
 
 fn next(queue: &mut Queue) -> Result<Option<Packet>> {
@@ -184,6 +225,6 @@ fn next(queue: &mut Queue) -> Result<Option<Packet>> {
 
 impl Drop for Route {
     fn drop(&mut self) {
-        self.routes.lock().entries.retain(|e| e.id != self.id);
+        self.0.routes.remove(self.0.id);
     }
 }

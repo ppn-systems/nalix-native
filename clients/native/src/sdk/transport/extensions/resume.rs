@@ -23,6 +23,7 @@ pub fn resume(core: &Core) -> Result<ProtocolReason> {
         return Ok(ProtocolReason::SESSION_NOT_FOUND);
     };
 
+    let link = core.current_link();
     let proof = request_proof(&secret, token, current_window());
     let request = ResumeMessage { session_token: token, reason: ProtocolReason::NONE, proof };
     let packet = core.stamp(request.to_packet(ResumeStage::Request));
@@ -44,7 +45,7 @@ pub fn resume(core: &Core) -> Result<ProtocolReason> {
         return Err(NalixError::new(StatusCode::Unauthenticated, "The server's resume proof is invalid"));
     }
     core.with_state(|s| s.activate(answer.session_token));
-    core.mark_authenticated();
+    core.mark_authenticated(link);
     Ok(ProtocolReason::NONE)
 }
 
@@ -52,6 +53,7 @@ pub fn resume(core: &Core) -> Result<ProtocolReason> {
 /// the handshake then uses a fresh one. `epoch` is set by auto-reconnect. Matches ConnectWithResumeDetailedAsync.
 pub fn connect_with_resume(core: &Core, epoch: Option<u64>) -> Result<ConnectOutcome> {
     let started = epoch.unwrap_or_else(|| core.epoch());
+    core.require_authentication();
     core.connect(epoch)?;
     if core.is_authenticated() {
         return Ok(ConnectOutcome { resumed: true, reason: ProtocolReason::NONE });
@@ -63,6 +65,7 @@ pub fn connect_with_resume(core: &Core, epoch: Option<u64>) -> Result<ConnectOut
         ProtocolReason::SESSION_NOT_FOUND
     } else {
         let fallback = core.options.resume_fallback_to_handshake;
+        let _guard = fallback.then(|| core.replace_link());
         let reason = match resume(core) {
             Ok(ProtocolReason::NONE) => return Ok(ConnectOutcome { resumed: true, reason: ProtocolReason::NONE }),
             Ok(ProtocolReason::CANCELLED) => {

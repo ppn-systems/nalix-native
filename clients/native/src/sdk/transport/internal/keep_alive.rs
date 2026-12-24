@@ -21,10 +21,10 @@ pub fn start(core: &Arc<Core>, link: u64) -> Result<()> {
                 return;
             }
             let Some(core) = weak.upgrade() else { return };
-            if core.is_negotiating() {
+            if core.is_authenticating() {
                 continue;
             }
-            match time_sync::ping(&core, core.options.keep_alive_timeout) {
+            match time_sync::keep_alive(&core, core.options.keep_alive_timeout) {
                 Ok(_) => misses = 0,
                 Err(_) => misses += 1,
             }

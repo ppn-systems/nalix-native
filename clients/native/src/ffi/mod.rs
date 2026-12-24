@@ -47,6 +47,28 @@ fn timeout_or(ms: u32, default: Duration) -> Duration {
     }
 }
 
+/// 0 stands for no limit.
+fn limit(ms: u32) -> Option<Duration> {
+    (ms > 0).then(|| Duration::from_millis(ms.into()))
+}
+
+/// Reads a struct that begins with its size as the caller knows it. Members the caller does not have keep `defaults`.
+///
+/// # Safety
+/// `source` must be null or point to as many readable bytes as its first member, a `size_t`, says.
+unsafe fn read_sized<T>(source: *const T, minimum: usize, defaults: T, name: &str) -> Result<T> {
+    if source.is_null() {
+        return Err(invalid(&format!("{name} is NULL")));
+    }
+    let size = unsafe { source.cast::<usize>().read() };
+    if !(minimum..=size_of::<T>()).contains(&size) {
+        return Err(invalid(&format!("struct_size of {name} is not set, or nalix.h is newer than the library")));
+    }
+    let mut value = defaults;
+    unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), (&raw mut value).cast(), size) };
+    Ok(value)
+}
+
 /// Views `length` bytes at `data`; null is allowed when `length` is 0.
 ///
 /// # Safety

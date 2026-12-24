@@ -59,6 +59,10 @@ pub struct Behaviour {
     pub ignore_resume: bool,
     /// Never answers SESSION_INIT.
     pub ignore_handshake: bool,
+    /// Drops the next connection that sends SESSION_PROOF.
+    pub drop_at_proof: bool,
+    /// Drops a connection that tries to resume.
+    pub drop_at_resume: bool,
     /// Answers a time sync with a time before 1970.
     pub broken_clock: bool,
 }
@@ -68,6 +72,8 @@ pub struct Host {
     pub public_key: [u8; 32],
     pub behaviour: Arc<Mutex<Behaviour>>,
     pub seen: Arc<Mutex<Vec<u16>>>,
+    /// The headers of the same packets as they came in.
+    pub headers: Arc<Mutex<Vec<PacketHeader>>>,
     shared: Arc<Shared>,
 }
 
@@ -75,6 +81,7 @@ struct Shared {
     secret: StaticSecret,
     behaviour: Arc<Mutex<Behaviour>>,
     seen: Arc<Mutex<Vec<u16>>>,
+    headers: Arc<Mutex<Vec<PacketHeader>>>,
     /// The one session this host remembers, with its counters.
     session: Mutex<Crypto>,
     streams: Mutex<Vec<TcpStream>>,
@@ -98,6 +105,7 @@ impl Host {
             secret,
             behaviour: Arc::default(),
             seen: Arc::default(),
+            headers: Arc::default(),
             session: Mutex::default(),
             streams: Mutex::default(),
             refused: Mutex::default(),
@@ -108,6 +116,7 @@ impl Host {
             public_key: PublicKey::from(&shared.secret).to_bytes(),
             behaviour: shared.behaviour.clone(),
             seen: shared.seen.clone(),
+            headers: shared.headers.clone(),
             shared: shared.clone(),
         };
         thread::spawn(move || {
@@ -146,6 +155,11 @@ impl Host {
         self.shared.open.load(Ordering::SeqCst)
     }
 
+    /// Whether every packet of the application was encrypted.
+    pub fn saw_no_plaintext(&self) -> bool {
+        self.headers.lock().unwrap().iter().all(|h| h.opcode < 0x0100 || h.flags & flags::ENCRYPTED != 0)
+    }
+
     pub fn count(&self, opcode: u16) -> usize {
         self.seen.lock().unwrap().iter().filter(|o| **o == opcode).count()
     }
@@ -178,6 +192,7 @@ impl Peer {
             if let Some(whole) = assembler.add(frame).unwrap() {
                 let (packet, _) =
                     decode(&whole, self.crypto.key.as_ref()).expect("the host must understand the client");
+                self.shared.headers.lock().unwrap().push(PacketHeader::decode(&whole).unwrap());
                 self.shared.seen.lock().unwrap().push(packet.opcode());
                 self.handle(packet);
             }
@@ -369,6 +384,10 @@ impl Peer {
     }
 
     fn establish(&mut self, p: &Packet) {
+        if std::mem::take(&mut self.shared.behaviour.lock().unwrap().drop_at_proof) {
+            let _ = self.stream.shutdown(Shutdown::Both);
+            return;
+        }
         let (master, transcript, key) = self.pending.take().unwrap();
         assert_eq!(p.payload, schedule::client_proof(&master, &transcript));
         let token = u64::from_le_bytes(secure_random().unwrap()) | 1;
@@ -381,6 +400,10 @@ impl Peer {
 
     fn resume(&mut self, p: &Packet) {
         if self.shared.behaviour.lock().unwrap().ignore_resume {
+            return;
+        }
+        if self.shared.behaviour.lock().unwrap().drop_at_resume {
+            let _ = self.stream.shutdown(Shutdown::Both);
             return;
         }
         let request = ResumeMessage::from_packet(p).unwrap();
