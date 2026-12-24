@@ -167,7 +167,7 @@ jobs:
         node-version: 22
     - name: Rust
       working-directory: clients/native
-      run: ../../tests/with-interop-host.sh cargo test --test interop
+      run: ../../tests/with-interop-host.sh cargo test --test interop --test services
     - name: C
       working-directory: clients/native
       run: ../../tests/with-interop-host.sh tests/c/run.sh
@@ -214,7 +214,7 @@ jobs:
       run: |
         for version in 3.10 3.13; do
           "python$version" -m venv "$RUNNER_TEMP/$version"
-          . "$RUNNER_TEMP/$version/bin/activate"
+          PATH="$RUNNER_TEMP/$version/bin:$PATH"
           python -m pip install --quiet pytest mypy "$RUNNER_TEMP"/dist/*.whl
           # Apart, because each folder has a module `packets` of its own.
           python -m pytest

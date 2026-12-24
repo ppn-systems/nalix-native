@@ -40,7 +40,7 @@ SHARDS = {
     "typescript": {"inputs": ["clients/ts/*", "examples/ts/*", "tests/vectors/*"]},
     "nxproto": {"inputs": [
         "nxproto/*", "examples/*", "tests/Nalix.InteropHost/*", "scripts/generate-code.sh", "clients/*/tests/*packets/*",
-        "clients/python/tests/packets.py", "clients/native/include/*", "Directory.Build.props", ".editorconfig"]},
+        "clients/python/tests/packets*.py", "clients/native/include/*", "Directory.Build.props", ".editorconfig"]},
     # Builds what a release contains, without releasing it. On the default branch the release itself does that.
     "packages": {"inputs": [
         "scripts/package-*.py", ".github/workflows/release.yml", ".github/workflows/package.yml", "clients/python/*",

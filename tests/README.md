@@ -6,7 +6,7 @@
 
 | Client | Command, in its folder |
 | :--- | :--- |
-| Rust | `../../tests/with-interop-host.sh cargo test --test interop` |
+| Rust | `../../tests/with-interop-host.sh cargo test --test interop --test services` |
 | C ABI | `../../tests/with-interop-host.sh tests/c/run.sh` |
 | Python | `../../tests/with-interop-host.sh python -m pytest` |
 | TypeScript | `../../tests/with-interop-host.sh npm test` |
