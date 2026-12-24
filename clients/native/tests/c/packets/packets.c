@@ -9,6 +9,26 @@
 typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
 typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
+static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
+{
+    if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
+    if (w->buf) {
+        uint8_t* bytes = w->buf + w->used;
+        for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
+    }
+    w->used += size;
+}
+
+static uint64_t nx_get_le(NxReader* r, size_t size)
+{
+    if (!r->ok || size > r->size - r->used) { r->ok = false; return 0; }
+    const uint8_t* bytes = r->buf + r->used;
+    uint64_t value = 0;
+    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
+    r->used += size;
+    return value;
+}
+
 static void nx_put(NxWriter* w, const void* data, size_t size)
 {
     if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
@@ -21,22 +41,6 @@ static void nx_get(NxReader* r, void* data, size_t size)
     if (!r->ok || size > r->size - r->used) { r->ok = false; memset(data, 0, size); return; }
     memcpy(data, r->buf + r->used, size);
     r->used += size;
-}
-
-static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
-{
-    uint8_t bytes[8];
-    for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
-    nx_put(w, bytes, size);
-}
-
-static uint64_t nx_get_le(NxReader* r, size_t size)
-{
-    uint8_t bytes[8];
-    uint64_t value = 0;
-    nx_get(r, bytes, size);
-    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
-    return value;
 }
 
 static void nx_put_length(NxWriter* w, int32_t length, const void* data)

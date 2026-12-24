@@ -127,8 +127,11 @@ internal static class SymbolContractReader
         return members;
     }
 
-    // Source keeps the order of declaration. So do the tokens of an assembly, but only among fields and among properties.
-    private static IEnumerable<ISymbol> InOrder(ITypeSymbol type)
+    /// <summary>
+    /// Returns the members of a type as they were declared. The tokens of an assembly tell the order, too, but only among
+    /// members of the same kind.
+    /// </summary>
+    public static IEnumerable<ISymbol> InOrder(ITypeSymbol type)
         => type.DeclaringSyntaxReferences.IsEmpty ? type.GetMembers().OrderBy(m => m.MetadataToken) : type.GetMembers();
 
     private static DeclaredMember Declare(ISymbol member, ImmutableStack<ITypeSymbol> outer)

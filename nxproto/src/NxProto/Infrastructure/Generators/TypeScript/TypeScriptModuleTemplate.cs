@@ -50,7 +50,7 @@ internal static class TypeScriptModuleTemplate
             : $"export type {name} = (typeof {name})[keyof typeof {name}];").AppendLine();
     }
 
-    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    public static void WriteSummary(CodeBuilder code, string summary, string indent)
     {
         if (summary.Length > 0)
         {

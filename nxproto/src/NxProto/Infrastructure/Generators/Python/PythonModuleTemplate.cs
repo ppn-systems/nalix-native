@@ -54,7 +54,7 @@ internal static class PythonModuleTemplate
         _ = code.AppendLine().AppendLine();
     }
 
-    private static void WriteSummary(CodeBuilder code, string summary)
+    public static void WriteSummary(CodeBuilder code, string summary)
     {
         if (summary.Length > 0)
         {
@@ -62,7 +62,7 @@ internal static class PythonModuleTemplate
         }
     }
 
-    private static string Escape(string summary)
+    public static string Escape(string summary)
     {
         string text = summary.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"\"\"", "\\\"\\\"\\\"", StringComparison.Ordinal);
         return text.EndsWith('"') ? text[..^1] + "\\\"" : text;
@@ -83,34 +83,18 @@ internal static class PythonModuleTemplate
         }
 
         _ = code.AppendLine("\n    def _write(self, w: _Writer) -> None:");
-        foreach (WireField field in composite.Fields)
-        {
-            _ = code.AppendLine(field.Type is WireType.Padding padding
-                ? $"        w.skip({padding.Size})"
-                : $"        {PythonTypeMapper.Write(field.Type, $"self.{PythonNaming.Member(field.Name)}")}");
-        }
-
-        // Arguments are evaluated in the order they are written.
+        WriteLines(code, PythonFieldTemplate.Writes(composite.Fields));
         _ = code.AppendLine($"""
 
                 @classmethod
                 def _read(cls, r: _Reader) -> {name}:
                     return cls(
             """);
-        for (int i = 0; i < composite.Fields.Count; i++)
-        {
-            WireField field = composite.Fields[i];
-            if (!field.IsPadding)
-            {
-                string read = PythonTypeMapper.Read(field.Type);
-                string value = composite.Fields.ElementAtOrDefault(i + 1)?.Type is WireType.Padding padding
-                    ? $"r.skip_after({read}, {padding.Size})"
-                    : read;
-                _ = code.AppendLine($"            {PythonNaming.Member(field.Name)}={value},");
-            }
-        }
+        WriteLines(code, PythonFieldTemplate.Reads(composite.Fields));
         _ = code.AppendLine("        )").AppendLine().AppendLine();
     }
+
+    private static void WriteLines(CodeBuilder code, IEnumerable<string> lines) => _ = code.AppendLine(string.Join('\n', lines));
 
     private static void WriteMember(CodeBuilder code, WireField field, string value)
     {
@@ -147,10 +131,7 @@ internal static class PythonModuleTemplate
                     """Returns the packet as it travels. Raises a ValueError when a member does not fit into its type."""
                     w = _Writer()
             """");
-        foreach (WireField field in packet.Fields)
-        {
-            _ = code.AppendLine($"        {PythonTypeMapper.Write(field.Type, $"self.{PythonNaming.Member(field.Name)}")}");
-        }
+        WriteLines(code, PythonFieldTemplate.Writes(packet.Fields));
 
         _ = code.AppendLine($""""
                     return w.finish()
@@ -161,10 +142,7 @@ internal static class PythonModuleTemplate
                     r = _Reader(data)
                     packet = cls(
             """");
-        foreach (WireField field in packet.Fields)
-        {
-            _ = code.AppendLine($"            {PythonNaming.Member(field.Name)}={PythonTypeMapper.Read(field.Type)},");
-        }
+        WriteLines(code, PythonFieldTemplate.Reads(packet.Fields));
         _ = code.AppendLine("""
                     )
                     r.end()

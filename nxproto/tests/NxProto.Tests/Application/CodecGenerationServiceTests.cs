@@ -46,6 +46,19 @@ public sealed class CodecGenerationServiceTests
     }
 
     [Fact]
+    public async Task ServicesFindTheirPacketsInAnyOfTheContracts()
+    {
+        CodecGenerationService service = Service(new Generator("a"));
+
+        _ = await service.GenerateAsync(["services.contracts", "x.contracts"], [new("a", "out")]);
+        Assert.Equal(["out/src/x.a", "out/src/Calls.a"], _store.Written);
+
+        InvalidContractException error = await Assert.ThrowsAsync<InvalidContractException>(
+            () => service.GenerateAsync(["services.contracts", "y.contracts"], [new("a", "out")]));
+        Assert.Equal(["App.ICalls.Send: 'App.x' is not among the packets of these contracts"], error.Problems);
+    }
+
+    [Fact]
     public async Task SeveralContracts_AreGeneratedTogether()
     {
         GenerationReport report = await Service(new Generator("a"))
@@ -97,7 +110,12 @@ public sealed class CodecGenerationServiceTests
         public Task<ContractSet> ReadAsync(string path, CancellationToken cancellationToken = default)
         {
             string name = Path.GetFileNameWithoutExtension(path);
-            return Task.FromResult(new ContractSet(name == "empty" ? [] : [new PacketContract(name, "App." + name, (ushort)(name[0] - 'x' + 1), [])])
+            if (name == "services")
+            {
+                ServiceMethod method = new("Send", new ContractType("System.Threading.Tasks.Task", []), [new ContractType("App.x", [])]);
+                return Task.FromResult(new ContractSet([], [new ServiceContract("ICalls", "App.ICalls", [method])]));
+            }
+            return Task.FromResult(new ContractSet(name == "empty" ? [] : [new PacketContract(name, "App." + name, (ushort)(name[0] - 'x' + 1), [])], [])
             {
                 OtherProjects = [Path.GetFullPath("x.contracts"), Path.GetFullPath("z.contracts")]
             });
@@ -110,8 +128,9 @@ public sealed class CodecGenerationServiceTests
 
         public string Id => id;
 
-        public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
-            => fails ? throw new InvalidOperationException() : [.. packets.Select(p => new GeneratedFile($"src/{p.Name}.{id}", p.Name + "\n"))];
+        public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
+            => fails ? throw new InvalidOperationException()
+                : [.. packets.Select(p => p.Name).Concat(services.Select(s => s.Name)).Select(n => new GeneratedFile($"src/{n}.{id}", n + "\n"))];
     }
 
     private sealed class Store : IFileStore

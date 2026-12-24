@@ -3,6 +3,7 @@
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using NxProto.Application;
 using NxProto.Domain.Contracts;
 using NxProto.Infrastructure.Contracts;
 using Xunit;
@@ -18,8 +19,13 @@ internal static class Source
         using System;
         using System.Collections.Generic;
         using System.Runtime.InteropServices;
+        using System.Threading;
+        using System.Threading.Tasks;
         using Nalix.Abstractions.Networking.Packets;
+        using Nalix.Abstractions.Networking.Rpc;
         using Nalix.Abstractions.Serialization;
+        using Nalix.SDK.Options;
+        using Nalix.SDK.Transport.Rpc;
 
         namespace Nalix.Abstractions.Networking.Packets
         {
@@ -34,6 +40,19 @@ internal static class Source
             public sealed class SerializeHeaderAttribute(int order) : Attribute { public int Order => order; }
             public sealed class SerializeDynamicSizeAttribute(int size) : Attribute { public int Size => size; }
             public sealed class SerializeIgnoreAttribute : Attribute;
+        }
+        namespace Nalix.Abstractions.Networking.Rpc
+        {
+            public sealed class RpcServiceAttribute : Attribute;
+        }
+        namespace Nalix.SDK.Options
+        {
+            public sealed class RequestOptions;
+        }
+        namespace Nalix.SDK.Transport.Rpc
+        {
+            public readonly struct RpcCall<T>;
+            public readonly struct RpcStream<T>;
         }
 
         """;
@@ -52,9 +71,20 @@ internal static class Source
         return fromProject;
     }
 
-    public static List<PacketContract> ReadProject(string source) => ProjectContractReader.Read(Compile(source));
+    public static List<PacketContract> ReadProject(string source) => [.. ProjectContractReader.Read(Compile(source)).Packets];
 
     public static List<PacketContract> ReadAssembly(string source, OptimizationLevel optimization = OptimizationLevel.Release)
+        => [.. ReadAll(source, optimization).Packets];
+
+    /// <summary>Reads packets and services from both, checks that the services are the same and returns everything.</summary>
+    public static ContractSet ReadWithServices(string source)
+    {
+        ContractSet set = ProjectContractReader.Read(Compile(source));
+        Assert.Equal(set.Services.Select(Describe), ReadAll(source).Services.Select(Describe));
+        return set;
+    }
+
+    private static ContractSet ReadAll(string source, OptimizationLevel optimization = OptimizationLevel.Release)
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("nxproto_");
         try
@@ -73,6 +103,9 @@ internal static class Source
     /// <summary>Returns a member of a C# type.</summary>
     public static ContractMember Member(string type, string declarations = "") => Assert.Single(
         Assert.Single(Read($"[Packet] public sealed class A {{ [SerializeOrder(0)] public {type} Value; }}\n{declarations}")).Members);
+
+    private static string Describe(ServiceContract service) => $"{service.FullName} {service.IsGeneric} "
+        + string.Join("; ", service.Methods.Select(m => $"{m.Returns} {m.Name}({string.Join(", ", m.Parameters)}) {m.IsGeneric}"));
 
     private static string Describe(PacketContract packet)
         => $"{packet.FullName} {packet.Opcode} " + string.Join(", ", packet.Members.Select(Describe));

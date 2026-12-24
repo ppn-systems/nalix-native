@@ -75,22 +75,24 @@ public sealed class CodecGenerationService(
         (CodecTarget Target, ICodecGenerator Generator)[] jobs = [.. targets.Select(t => (t, this.FindGenerator(t.GeneratorId)))];
 
         List<PacketContract> declared = [];
+        List<ServiceContract> services = [];
         List<string> others = [];
         foreach ((string path, IContractReader reader) in sources)
         {
             ContractSet set = await reader.ReadAsync(path, cancellationToken).ConfigureAwait(false);
-            if (set.Packets.Count == 0)
+            if (set.Packets.Count == 0 && set.Services.Count == 0)
             {
                 throw new InvalidContractException([$"'{path}' has no class with [Packet]"]);
             }
             declared.AddRange(set.Packets);
+            services.AddRange(set.Services);
             others.AddRange(set.OtherProjects);
         }
 
-        List<PacketSchema> packets = PacketSchemaFactory.Create(declared);
+        (List<PacketSchema> packets, List<ServiceSchema> calls) = PacketSchemaFactory.Create(declared, services);
         return new Generation(
             packets.Count,
-            [.. jobs.Select(j => (j.Target, j.Generator.Language, j.Generator.Generate(packets)))],
+            [.. jobs.Select(j => (j.Target, j.Generator.Language, j.Generator.Generate(packets, calls)))],
             [.. others.Distinct().Except(sources.Select(s => Path.GetFullPath(s.Path)))]);
     }
 

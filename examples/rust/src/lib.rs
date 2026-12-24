@@ -1,2 +1,2 @@
 pub mod packets;
-mod packets_client;
+pub mod packets_client;

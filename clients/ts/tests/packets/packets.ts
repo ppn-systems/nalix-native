@@ -36,6 +36,9 @@ export class PacketHeader {
 /** What a new packet can start with: any of its properties. */
 export type PacketInit<T> = Partial<Omit<T, "encode">>;
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
 /** Writes little-endian values into a buffer that grows. */
 class WireWriter {
   private buffer: Uint8Array;
@@ -64,8 +67,10 @@ class WireWriter {
   public float64(value: number): void { const at = this.claim(8); this.view.setFloat64(at, value, true); }
 
   public header(value: PacketHeader): void {
-    const at = this.claim(PacketHeader.SIZE);
-    value.encode(this.buffer, at);
+    this.uint16(value.opcode);
+    this.uint8(value.flags);
+    this.uint8(value.priority);
+    this.uint16(value.sequenceId);
   }
 
   public fixed(value: Uint8Array, size: number): void {
@@ -81,7 +86,12 @@ class WireWriter {
   }
 
   public text(value: string): void {
-    this.binary(new TextEncoder().encode(value));
+    // Encodes in place. A unit of UTF-16 takes up to three bytes of UTF-8; what is not needed is given back.
+    const text = `${value ?? ""}`; // plain JavaScript may pass a number, which has no length
+    const at = this.claim(4 + 3 * text.length);
+    const size = encoder.encodeInto(text, this.buffer.subarray(at + 4)).written!;
+    this.view.setInt32(at, size, true);
+    this.offset = at + 4 + size;
   }
 
   public sequence<T>(items: readonly T[], write: (item: T) => void): void {
@@ -98,7 +108,8 @@ class WireWriter {
   }
 
   public skip(size: number): void {
-    this.claim(size);
+    const at = this.claim(size);
+    this.buffer.fill(0, at, at + size);
   }
 
   public optional<T>(value: T | null, write: (value: T) => void): void {
@@ -160,7 +171,7 @@ class WireReader {
   public float64(): number { return this.view.getFloat64(this.claim(8), true); }
 
   public header(): PacketHeader {
-    return PacketHeader.decode(this.buffer, this.claim(PacketHeader.SIZE));
+    return new PacketHeader(this.uint16(), this.uint8(), this.uint8(), this.uint16());
   }
 
   public fixed(size: number): Uint8Array {
@@ -173,11 +184,15 @@ class WireReader {
   }
 
   public text(): string {
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.binary());
+    return decoder.decode(this.binary());
   }
 
   public sequence<T>(elementSize: number, read: () => T): T[] {
-    return Array.from({ length: this.length(elementSize) }, () => read());
+    const items: T[] = [];
+    for (let left = this.length(elementSize); left > 0; left--) {
+      items.push(read());
+    }
+    return items;
   }
 
   public map<K, V>(entrySize: number, readKey: () => K, readValue: () => V): Map<K, V> {

@@ -9,6 +9,7 @@
     "test": "tsc && node --test dist/tests/**/*.test.js"
   },
   "devDependencies": {
+    "@ppnsys/nalix-sdk": "file:../../clients/ts",
     "@types/node": "^22.0.0",
     "typescript": "^5.8.0"
   }

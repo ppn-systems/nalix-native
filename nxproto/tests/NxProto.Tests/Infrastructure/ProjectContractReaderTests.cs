@@ -122,11 +122,12 @@ public sealed class ProjectContractReaderTests
         Assert.Contains("The opcode of 'A' cannot be found", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void MissingPackages_AreNamedAsTheCause()
+    [Theory]
+    [InlineData("[Packet] public class A { [SerializeOrder(0)] public int X; [SerializeOrder(1)] public int Y; }")]
+    [InlineData("[RpcService] public interface IA { RpcCall<int> Ask(int a); }")]
+    public void MissingPackages_AreNamedAsTheCause(string source)
     {
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            "Contracts", [CSharpSyntaxTree.ParseText("[Packet] public class A { [SerializeOrder(0)] public int X; [SerializeOrder(1)] public int Y; }")]);
+        CSharpCompilation compilation = CSharpCompilation.Create("Contracts", [CSharpSyntaxTree.ParseText(source)]);
 
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => ProjectContractReader.Read(compilation));
         Assert.Contains("dotnet restore", error.Message, StringComparison.Ordinal);

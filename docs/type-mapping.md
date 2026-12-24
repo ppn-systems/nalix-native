@@ -88,8 +88,9 @@ All of these nest: `T`, `K` and `V` stand for any type on this page, so `Diction
   or objects by identity.
 - A `dict` in Python compares keys by value. Structures that are part of a key are frozen for that. Keys that hold a collection
   cannot be in a `dict`: there, a dictionary is a `list[tuple[K, V]]`.
-- Refused as malformed: a length below -1 or beyond the end of the data, a nullable marker other than 0 or 1, and text that
-  is not UTF-8.
+- Refused as malformed: a length below -1 or beyond the end of the data, and a nullable marker other than 0 or 1.
+- Text that is not UTF-8 is refused by Rust and Python. TypeScript puts U+FFFD where it is wrong, as Nalix does, and C leaves
+  the bytes as they are.
 - Refused, too: anything after the last member of a packet.
 
 ## Structures

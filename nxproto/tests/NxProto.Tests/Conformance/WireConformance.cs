@@ -87,7 +87,8 @@ public abstract class WireConformance : IDisposable
                     string written = output.Dequeue();
                     if (hasNull)
                     {
-                        Assert.Equal(Convert.ToHexString(data), written);
+                        AssertSameBytes(data, Convert.FromHexString(written), bytes => type.TryDeserialize(bytes, out object? read)
+                            && withoutNull.Of(read, type.Schema.Fields) == expectedByNalix);
                     }
 
                     // Nalix finds the same values in what the generated code wrote. It reads some collections that are null as empty.
@@ -118,6 +119,24 @@ public abstract class WireConformance : IDisposable
         }
     }
 
+    /// <summary>
+    /// Compares what Nalix and the generated code wrote. Nalix copies some structs from memory together with the gaps between
+    /// their fields, which can hold anything. Only there, where a byte alone changes nothing for Nalix, may they differ.
+    /// </summary>
+    private static void AssertSameBytes(byte[] expected, byte[] written, Predicate<byte[]> isSameValue)
+    {
+        Assert.Equal(expected.Length, written.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (expected[i] != written[i])
+            {
+                byte[] changed = [.. expected];
+                changed[i] = written[i];
+                Assert.True(written[i] == 0 && isSameValue(changed), $"Byte {i} differs: {Convert.ToHexString(expected)} {Convert.ToHexString(written)}");
+            }
+        }
+    }
+
     private static byte[] Damage(byte[] data, Random random)
     {
         byte[] damaged = [.. data];
@@ -133,12 +152,12 @@ public abstract class WireConformance : IDisposable
     }
 
     /// <summary>Checks the types of generated Python code where mypy is installed.</summary>
-    private protected async Task CheckPythonTypesAsync()
+    private protected async Task CheckPythonTypesAsync(params string[] files)
     {
         string[] folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
         if (Array.Exists(folders, folder => File.Exists(Path.Combine(folder, "mypy"))))
         {
-            _ = await RunAsync("mypy", ["--strict", "--python-version", "3.10", "src/packets.py", "tests/test_packets.py"]).ConfigureAwait(false);
+            _ = await RunAsync("mypy", ["--strict", "--python-version", "3.10", .. files]).ConfigureAwait(false);
         }
     }
 

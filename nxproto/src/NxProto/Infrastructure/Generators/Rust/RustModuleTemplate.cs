@@ -110,7 +110,7 @@ internal static class RustModuleTemplate
             """);
     }
 
-    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    public static void WriteSummary(CodeBuilder code, string summary, string indent)
     {
         if (summary.Length > 0)
         {

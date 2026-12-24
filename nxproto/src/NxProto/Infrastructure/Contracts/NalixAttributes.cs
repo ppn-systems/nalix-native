@@ -13,6 +13,7 @@ internal static class NalixAttributes
 {
     public const string Packet = "Packet";
     public const string PacketOpcode = "PacketOpcode";
+    public const string RpcService = "RpcService";
     public const string GenerateFormatter = "GenerateFormatter";
     public const string SerializeDynamicSize = "SerializeDynamicSize";
     public const string SerializeHeader = "SerializeHeader";

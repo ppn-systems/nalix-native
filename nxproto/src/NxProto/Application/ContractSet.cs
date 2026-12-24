@@ -9,7 +9,8 @@ namespace NxProto.Application;
 /// What a project or an assembly declares.
 /// </summary>
 /// <param name="Packets">Its packets.</param>
-public sealed record ContractSet(IReadOnlyList<PacketContract> Packets)
+/// <param name="Services">Its services.</param>
+public sealed record ContractSet(IReadOnlyList<PacketContract> Packets, IReadOnlyList<ServiceContract> Services)
 {
     /// <summary>Full paths of the projects it refers to that have packets of their own, which are not among these.</summary>
     public IReadOnlyList<string> OtherProjects { get; init; } = [];

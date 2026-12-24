@@ -1,7 +1,7 @@
 # NxProto
 
 Generates packet codecs in **C**, **Rust**, **TypeScript** and **Python** from the C# packet contracts of a Nalix application,
-so that no one writes them twice.
+so that no one writes them twice. Interfaces with `[RpcService]` become clients that call the host.
 
 - **Compatible**: tests let the generated code read and write what Nalix itself wrote, for every supported type.
 - **Independent**: the code needs nothing but the standard library. C also fits microcontrollers and C++, Rust works

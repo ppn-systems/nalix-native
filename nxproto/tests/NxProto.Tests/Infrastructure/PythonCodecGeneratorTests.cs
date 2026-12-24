@@ -35,6 +35,35 @@ public sealed class PythonCodecGeneratorTests
         "    header: PacketHeader = field(default_factory=lambda: PacketHeader(Sample.OPCODE), kw_only=True)\n    id: int = 0\n",
         this.Generate(Packets.Create("Sample", 1, ("Id", Packets.Int32))), StringComparison.Ordinal);
 
+    [Fact]
+    public void NeighbouringNumbers_AreWrittenAndReadAtOnce()
+    {
+        string module = this.Generate(Packets.Create("Probe", 1,
+            ("First", Packets.Int32), ("Name", new WireType.Text()), ("Open", new WireType.Scalar(ScalarKind.Bool)),
+            ("Mood", Packets.Enumeration("Mood", "None")), ("Wide", new WireType.Scalar(ScalarKind.Int128)), ("Last", Packets.Int32)));
+
+        Assert.Contains("""
+                    w.int32(self.first)
+                    w.text(self.name)
+                    w.pack("<?H", self.open, self.mood)
+                    w.int128(self.wide)
+                    w.int32(self.last)
+            """, module, StringComparison.Ordinal);
+        Assert.Contains("""
+                        first=r.int32(),
+                        name=r.text(),
+                        open=(v := r.unpack("<?H"))[0],
+                        mood=Mood(v[1]),
+                        wide=r.int128(),
+                        last=r.int32(),
+            """, module, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ManyNeighbours_AreWrittenOnLinesOfTheirOwn()
+        => Assert.Contains("w.pack(\n            \"<iiiiiiiiiiiiiiiiiiii\",\n            self.number0,\n",
+            this.Generate(Packets.Create("Probe", 1, [.. Enumerable.Range(0, 20).Select(i => ($"Number{i}", (WireType)Packets.Int32))])), StringComparison.Ordinal);
+
     [Theory]
     [InlineData(ScalarKind.Bool, "bool")]
     [InlineData(ScalarKind.Int32, "int")]
@@ -99,10 +128,11 @@ public sealed class PythonCodecGeneratorTests
     public void Flags_AreBitsWithoutASign()
     {
         WireType.Enumeration rights = new("Rights", new WireType.Scalar(ScalarKind.Int16), [new WireEnumValue("All", -1)]) { IsFlags = true };
-        string module = this.Generate(Packets.Create("Probe", 1, ("Rights", rights)));
+        string module = this.Generate(Packets.Create("Probe", 1, ("Id", Packets.Int32), ("Rights", rights), ("Age", Packets.Int32)));
 
+        // Never at once with the numbers around them: ~Rights.ALL is negative in Python and has to lose its sign.
         Assert.Contains("class Rights(IntFlag):\n    ALL = 65535\n", module, StringComparison.Ordinal);
-        Assert.Contains("        w.flags(self.rights, 2)\n", module, StringComparison.Ordinal);
+        Assert.Contains("        w.int32(self.id)\n        w.flags(self.rights, 2)\n        w.int32(self.age)\n", module, StringComparison.Ordinal);
         Assert.DoesNotContain("IntEnum", module, StringComparison.Ordinal);
     }
 
@@ -128,6 +158,17 @@ public sealed class PythonCodecGeneratorTests
     public void TypesWithTheNameOfAMember_AreRefused() => Assert.Contains(
         "kind: the generated code",
         Assert.Throws<InvalidContractException>(() => this.Generate(Packets.Create("Probe", 1, ("Kind", Packets.Enumeration("kind", "A"))))).Message,
+        StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("cls")]
+    [InlineData("data")]
+    [InlineData("packet")]
+    [InlineData("r")]
+    [InlineData("v")]
+    public void TypesWithTheNameOfAVariable_AreRefused(string name) => Assert.StartsWith(
+        name + ": the generated code",
+        Assert.Throws<InvalidContractException>(() => this.Generate(Packets.Create("Probe", 1, ("Kind", Packets.Enumeration(name, "A"))))).Problems[0],
         StringComparison.Ordinal);
 
     [Theory]

@@ -7,11 +7,12 @@ using NxProto.Domain.Wire;
 namespace NxProto.Infrastructure.Generators.C;
 
 /// <summary>
-/// Writes packets_client.h and packets_client.c: functions that send and receive packets through a session of the client.
+/// Writes packets_client.h and packets_client.c: functions that send and receive packets through a session of the client, and
+/// one for every call of a service.
 /// </summary>
 internal static class CClientTemplate
 {
-    public static string RenderHeader(IReadOnlyList<PacketSchema> packets)
+    public static string RenderHeader(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         CodeBuilder code = new();
         _ = code.AppendLine("""
@@ -52,6 +53,7 @@ internal static class CClientTemplate
 
                 """);
         }
+        WriteDeclarations(code, services);
         return code.AppendLine("""
             #ifdef __cplusplus
             }
@@ -59,7 +61,7 @@ internal static class CClientTemplate
             """).ToString();
     }
 
-    public static string RenderSource(IReadOnlyList<PacketSchema> packets)
+    public static string RenderSource(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         CodeBuilder code = new();
         _ = code.AppendLine("""
@@ -90,7 +92,77 @@ internal static class CClientTemplate
         {
             WritePacket(code, packet);
         }
+        foreach ((ServiceSchema service, ServiceCall call) in services.SelectMany(s => s.Calls.Select(c => (s, c))))
+        {
+            WriteCall(code, service, call);
+        }
         return code.ToString();
+    }
+
+    private static void WriteDeclarations(CodeBuilder code, IReadOnlyList<ServiceSchema> services)
+    {
+        if (services.Count == 0)
+        {
+            return;
+        }
+        _ = code.AppendLine("""
+            // The calls of the services. A reply is read already, and empty after a failure. Read a stream with the *_next of its
+            // packets and close it.
+
+            """);
+        foreach (ServiceSchema service in services)
+        {
+            if (service.Summary.Length > 0)
+            {
+                CHeaderTemplate.WriteSummary(code, service.Summary, "");
+                _ = code.AppendLine();
+            }
+            foreach (ServiceCall call in service.Calls)
+            {
+                CHeaderTemplate.WriteSummary(code, call.Summary, "");
+                _ = code.AppendLine(Signature(service, call) + ";");
+            }
+            _ = code.AppendLine();
+        }
+    }
+
+    private static string Signature(ServiceSchema service, ServiceCall call)
+    {
+        string result = (call.Reply?.Name, call.IsStream) switch
+        {
+            (null, _) => "",
+            (_, true) => ", uint32_t inactivity_timeout_ms, nalix_stream_t** out",
+            (string reply, false) => $", uint32_t timeout_ms, {reply}* reply"
+        };
+        string name = $"{CNaming.Function(service.ClientName)}_{CNaming.Function(call.Name)}";
+        return $"nalix_status_t {name}(nalix_session_t* session, const {call.Request.Name}* message{result})";
+    }
+
+    private static void WriteCall(CodeBuilder code, ServiceSchema service, ServiceCall call)
+    {
+        string request = CNaming.Function(call.Request.Name);
+        string body = (call.Reply?.Name, call.IsStream) switch
+        {
+            (null, _) => $"return {request}_send(session, message);",
+            (_, true) => $"return {request}_stream(session, message, inactivity_timeout_ms, out);",
+            (string reply, false) => $"""
+                if (!reply) return NALIX_INVALID_ARGUMENT;
+                    nalix_packet_t received;
+                    nalix_status_t status = {request}_request(session, message, timeout_ms, &received);
+                    memset(reply, 0, sizeof(*reply)); // only now: it may be the message
+                    if (status != NALIX_OK) return status;
+                    status = {CNaming.Function(reply)}_read(reply, &received);
+                    nalix_packet_free(&received);
+                    return status;
+                """
+        };
+        _ = code.AppendLine($$"""
+            {{Signature(service, call)}}
+            {
+                {{body}}
+            }
+
+            """);
     }
 
     private static void WritePacket(CodeBuilder code, PacketSchema packet)

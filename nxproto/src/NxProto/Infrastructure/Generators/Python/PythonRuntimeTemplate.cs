@@ -36,7 +36,7 @@ internal static class PythonRuntimeTemplate
         {
             _ = code.AppendLine($"from enum import {string.Join(", ", enums)}");
         }
-        _ = code.AppendLine($"from typing import ClassVar, {(usesMoments ? "SupportsIndex, " : "")}{(hasAnyPacket ? "TypeAlias, TypeVar, Union" : "TypeVar")}");
+        _ = code.AppendLine($"from typing import Any, ClassVar, {(usesMoments ? "SupportsIndex, " : "")}{(hasAnyPacket ? "TypeAlias, TypeVar, Union" : "TypeVar")}");
         if (Uses(OpaqueKind.Guid))
         {
             _ = code.AppendLine("from uuid import UUID");
@@ -302,10 +302,7 @@ internal static class PythonRuntimeTemplate
                 self._floating(value, "<d")
 
             def header(self, value: PacketHeader) -> None:
-                self.uint16(value.opcode)
-                self.uint8(value.flags)
-                self.uint8(value.priority)
-                self.uint16(value.sequence_id)
+                self.pack("<HBBH", value.opcode, value.flags, value.priority, value.sequence_id)
 
             def fixed(self, value: bytes, size: int) -> None:
                 if len(value) != size:
@@ -318,6 +315,10 @@ internal static class PythonRuntimeTemplate
 
             def text(self, value: str) -> None:
                 self.binary(value.encode())
+
+            def numbers(self, items: Collection[float], kind: str) -> None:
+                self.int32(len(items))
+                self.pack(f"<{len(items)}{kind}", *items)
 
             def sequence(self, items: Collection[_T], write: Callable[[_T], None]) -> None:
                 self.int32(len(items))
@@ -336,6 +337,13 @@ internal static class PythonRuntimeTemplate
                 self.uint8(0 if value is None else 1)
                 if value is not None:
                     write(value)
+
+            def pack(self, layout: str, *values: float) -> None:
+                """Writes several numbers at once, which is much faster than one by one."""
+                try:
+                    self._data += struct.pack(layout, *values)
+                except (OverflowError, struct.error) as error:
+                    raise ValueError(f"A number does not fit into its type: {error}") from None
 
             def skip(self, size: int) -> None:
                 self._data += bytes(size)
@@ -413,7 +421,7 @@ internal static class PythonRuntimeTemplate
                 return value
 
             def header(self) -> PacketHeader:
-                return PacketHeader(self.uint16(), self.uint8(), self.uint8(), self.uint16())
+                return PacketHeader(*self.unpack("<HBBH"))
 
             def fixed(self, size: int) -> bytes:
                 start = self._offset
@@ -429,6 +437,9 @@ internal static class PythonRuntimeTemplate
             def text(self) -> str:
                 return self.binary().decode()
 
+            def numbers(self, kind: str) -> list[Any]:
+                return list(self.unpack(f"<{self._length(struct.calcsize('<' + kind))}{kind}"))
+
             def sequence(self, item_size: int, read: Callable[[], _T]) -> list[_T]:
                 return [read() for _ in range(self._length(item_size))]
 
@@ -440,6 +451,10 @@ internal static class PythonRuntimeTemplate
                 if flag > 1:
                     raise ValueError(f"Malformed packet: {flag} is not a null marker")
                 return read() if flag else None
+
+            def unpack(self, layout: str) -> tuple[Any, ...]:
+                """Reads several numbers at once, which is much faster than one by one."""
+                return struct.unpack(layout, self.fixed(struct.calcsize(layout)))
 
             def skip_after(self, value: _T, size: int) -> _T:
                 self.fixed(size)

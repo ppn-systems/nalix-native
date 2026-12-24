@@ -7,7 +7,7 @@ from __future__ import annotations
 import struct
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from typing import ClassVar, TypeAlias, TypeVar, Union
+from typing import Any, ClassVar, TypeAlias, TypeVar, Union
 
 _K = TypeVar("_K")
 _T = TypeVar("_T")
@@ -91,10 +91,7 @@ class _Writer:
         self._floating(value, "<d")
 
     def header(self, value: PacketHeader) -> None:
-        self.uint16(value.opcode)
-        self.uint8(value.flags)
-        self.uint8(value.priority)
-        self.uint16(value.sequence_id)
+        self.pack("<HBBH", value.opcode, value.flags, value.priority, value.sequence_id)
 
     def fixed(self, value: bytes, size: int) -> None:
         if len(value) != size:
@@ -107,6 +104,10 @@ class _Writer:
 
     def text(self, value: str) -> None:
         self.binary(value.encode())
+
+    def numbers(self, items: Collection[float], kind: str) -> None:
+        self.int32(len(items))
+        self.pack(f"<{len(items)}{kind}", *items)
 
     def sequence(self, items: Collection[_T], write: Callable[[_T], None]) -> None:
         self.int32(len(items))
@@ -125,6 +126,13 @@ class _Writer:
         self.uint8(0 if value is None else 1)
         if value is not None:
             write(value)
+
+    def pack(self, layout: str, *values: float) -> None:
+        """Writes several numbers at once, which is much faster than one by one."""
+        try:
+            self._data += struct.pack(layout, *values)
+        except (OverflowError, struct.error) as error:
+            raise ValueError(f"A number does not fit into its type: {error}") from None
 
     def skip(self, size: int) -> None:
         self._data += bytes(size)
@@ -202,7 +210,7 @@ class _Reader:
         return value
 
     def header(self) -> PacketHeader:
-        return PacketHeader(self.uint16(), self.uint8(), self.uint8(), self.uint16())
+        return PacketHeader(*self.unpack("<HBBH"))
 
     def fixed(self, size: int) -> bytes:
         start = self._offset
@@ -218,6 +226,9 @@ class _Reader:
     def text(self) -> str:
         return self.binary().decode()
 
+    def numbers(self, kind: str) -> list[Any]:
+        return list(self.unpack(f"<{self._length(struct.calcsize('<' + kind))}{kind}"))
+
     def sequence(self, item_size: int, read: Callable[[], _T]) -> list[_T]:
         return [read() for _ in range(self._length(item_size))]
 
@@ -229,6 +240,10 @@ class _Reader:
         if flag > 1:
             raise ValueError(f"Malformed packet: {flag} is not a null marker")
         return read() if flag else None
+
+    def unpack(self, layout: str) -> tuple[Any, ...]:
+        """Reads several numbers at once, which is much faster than one by one."""
+        return struct.unpack(layout, self.fixed(struct.calcsize(layout)))
 
     def skip_after(self, value: _T, size: int) -> _T:
         self.fixed(size)
@@ -270,10 +285,7 @@ class CountPacket:
         """Returns the packet as it travels. Raises a ValueError when a member does not fit into its type."""
         w = _Writer()
         w.header(self.header)
-        w.int16(self.value)
-        w.boolean(self.is_terminator)
-        w.uint8(self.reserved)
-        w.boolean(self.is_end_of_stream)
+        w.pack("<h?B?", self.value, self.is_terminator, self.reserved, self.is_end_of_stream)
         return w.finish()
 
     @classmethod
@@ -282,10 +294,10 @@ class CountPacket:
         r = _Reader(data)
         packet = cls(
             header=r.header(),
-            value=r.int16(),
-            is_terminator=r.boolean(),
-            reserved=r.uint8(),
-            is_end_of_stream=r.boolean(),
+            value=(v := r.unpack("<h?B?"))[0],
+            is_terminator=v[1],
+            reserved=v[2],
+            is_end_of_stream=v[3],
         )
         r.end()
         return packet

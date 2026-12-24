@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Text.RegularExpressions;
 using NxProto.Domain;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
@@ -9,7 +10,7 @@ using Xunit;
 
 namespace NxProto.Tests.Infrastructure;
 
-public sealed class CCodecGeneratorTests
+public sealed partial class CCodecGeneratorTests
 {
     private readonly CCodecGenerator _generator = new();
 
@@ -40,6 +41,28 @@ public sealed class CCodecGeneratorTests
         Assert.Contains("    TextArray tags;", header, StringComparison.Ordinal);
         Assert.Contains("void lists_free(Lists* pkt);", header, StringComparison.Ordinal);
         Assert.DoesNotContain("flat_free", header, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryTypeAlone_BringsJustTheFunctionsItNeeds()
+    {
+        WireType[] types =
+        [
+            .. Enum.GetValues<ScalarKind>().Select(kind => new WireType.Scalar(kind)),
+            .. Enum.GetValues<OpaqueKind>().Select(kind => new WireType.Opaque(kind)),
+            Packets.Enumeration("Mood", "None"), new WireType.Text(), new WireType.Binary(), new WireType.Nullable(Packets.Int32),
+            new WireType.Sequence(Packets.Int32), new WireType.Map(Packets.Int32, new WireType.Text())
+        ];
+        Assert.All(types, type =>
+        {
+            string source = Packets.Generate(_generator, "src/packets.c", Packets.Create("Probe", 1, ("Value", type)));
+            string[] defined = [.. Definition().Matches(source).Select(m => m.Groups[1].Value)];
+            string[] mentioned = [.. Mention().Matches(source).Select(m => m.Value)];
+
+            // Compilers refuse calls of a function that is missing, and warn about one that nothing calls.
+            Assert.Equal(mentioned.Distinct().Order(), defined.Order());
+            Assert.All(defined, name => Assert.True(mentioned.Count(m => m == name) > 1, $"Nothing calls {name}"));
+        });
     }
 
     [Fact]
@@ -100,4 +123,10 @@ public sealed class CCodecGeneratorTests
         Assert.Contains("    ByteArray data;", header, StringComparison.Ordinal);
         Assert.All(["Text", "Decimal", "Int128", "Int32Array"], name => Assert.DoesNotContain(name, header, StringComparison.Ordinal));
     }
+
+    [GeneratedRegex(@"^static \w+\*? (nx_\w+)\(", RegexOptions.Multiline)]
+    private static partial Regex Definition();
+
+    [GeneratedRegex(@"\bnx_\w+(?=\()")]
+    private static partial Regex Mention();
 }

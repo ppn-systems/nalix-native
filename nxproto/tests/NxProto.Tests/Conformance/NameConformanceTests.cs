@@ -56,7 +56,29 @@ public sealed partial class NameConformanceTests : WireConformance
     public async Task Rust()
     {
         await this.GenerateAsync(new RustCodecGenerator());
-        await File.WriteAllTextAsync(Path.Combine(Folder, "src", "lib.rs"), "pub mod packets;\n");
+        // Stands in for the client.
+        await File.WriteAllTextAsync(Path.Combine(Folder, "src", "lib.rs"), """
+            pub mod packets;
+            pub mod packets_client;
+            extern crate self as nalix;
+
+            #[macro_export]
+            macro_rules! packet_messages { ($($packet:tt)*) => {}; }
+            pub type Result<T> = core::result::Result<T, ()>;
+            pub struct RequestOptions;
+            pub struct StreamOptions;
+            pub struct PacketStream<T>(pub T);
+            pub struct Session;
+            impl Session {
+                pub fn request<R>(&self, _: &impl Clone) -> Result<R> { Err(()) }
+                pub fn request_with<R>(&self, _: &impl Clone, _: &RequestOptions) -> Result<R> { Err(()) }
+                pub fn stream<T>(&self, _: &impl Clone) -> Result<PacketStream<T>> { Err(()) }
+                pub fn stream_with<T>(&self, _: &impl Clone, _: &StreamOptions) -> Result<PacketStream<T>> { Err(()) }
+                pub fn send(&self, _: &impl Clone) -> Result<u16> { Err(()) }
+                pub fn send_with(&self, _: &impl Clone, _: bool) -> Result<u16> { Err(()) }
+            }
+
+            """);
         _ = await RunAsync("rustc", ["--edition=2021", "-Dwarnings", "--test", "src/lib.rs", "-o", "run"]);
         _ = await RunAsync(Path.Combine(Folder, "run"), []);
     }
@@ -68,6 +90,10 @@ public sealed partial class NameConformanceTests : WireConformance
         string test = Path.Combine(Folder, "tests", "packets.test.ts");
         await File.WriteAllTextAsync(test, (await File.ReadAllTextAsync(test)).Replace("packets.js", "packets.ts", StringComparison.Ordinal));
         _ = await RunAsync("node", ["--no-warnings", "--test", test]);
+
+        string client = Path.Combine(Folder, "src", "packets_client.ts");
+        await File.WriteAllTextAsync(client, (await File.ReadAllTextAsync(client)).Replace("packets.js", "packets.ts", StringComparison.Ordinal));
+        _ = await RunAsync("node", ["--no-warnings", "--input-type=module", "--eval", $"import {{ WordsClient }} from '{client}'; new WordsClient({{}});"]);
     }
 
     [Fact]
@@ -75,7 +101,30 @@ public sealed partial class NameConformanceTests : WireConformance
     {
         await this.GenerateAsync(new PythonCodecGenerator());
         _ = await RunAsync("python3", ["-W", "error", "-m", "unittest", "tests/test_packets.py"]);
-        await this.CheckPythonTypesAsync();
+        await this.CheckPythonTypesAsync("src/packets.py", "tests/test_packets.py");
+
+        // Stands in for the client.
+        string nalix = Directory.CreateDirectory(Path.Combine(Folder, "nalix")).FullName;
+        foreach ((string file, string wait) in new[] { ("__init__.pyi", ""), ("aio.pyi", "async ") })
+        {
+            await File.WriteAllTextAsync(Path.Combine(nalix, file), $"""
+                from typing import Any, Generic, TypeVar
+                T = TypeVar("T")
+                class PacketStream(Generic[T]): ...
+                class Session:
+                    def send(self, message: object, **options: Any) -> int: ...
+                    {wait}def request(self, message: object, reply: type[T], **options: Any) -> T: ...
+                    {wait}def stream(self, message: object, reply: type[T], **options: Any) -> PacketStream[T]: ...
+
+                """);
+        }
+
+        // Alone, and in a package.
+        await this.CheckPythonTypesAsync("src/packets_client.py");
+        _ = await RunAsync("python3", ["-W", "error", "src/packets_client.py"]);
+        await File.WriteAllTextAsync(Path.Combine(Folder, "src", "__init__.py"), "");
+        await this.CheckPythonTypesAsync("src/packets_client.py");
+        _ = await RunAsync("python3", ["-W", "error", "-c", "from src.packets_client import WordsClient, AsyncWordsClient; WordsClient(None)"]);
     }
 
     private async Task GenerateAsync(ICodecGenerator generator)
@@ -97,15 +146,25 @@ public sealed partial class NameConformanceTests : WireConformance
                 ("Guid", new WireType.Opaque(OpaqueKind.Guid))
             ]);
 
+        // A call of every kind for each word. Two words that differ only in their case would be the same call.
+        string[] names = [.. all.Select(f => f.Name)];
+        PacketSchema item = Packets.Create("Item", ushort.MaxValue, ("IsEndOfStream", new WireType.Scalar(ScalarKind.Bool)));
+        ServiceSchema[] services =
+        [
+            Packets.CreateService("Words", words, names),
+            new("Streams", [.. names.Select(n => new ServiceCall(n, words, item, IsStream: true))]),
+            new("Posts", [.. names.Select(n => new ServiceCall(n, words, null, IsStream: false))])
+        ];
+
         // Every name in the generated code becomes the name of a packet, unless the generator refuses it.
-        string code = string.Concat(generator.Generate([words]).Select(f => f.Content));
-        List<PacketSchema> packets = [words];
-        foreach (string name in Identifier().Matches(code).Select(m => m.Value).Distinct().Where(n => n is not ("Words" or "Structure" or "Kind")))
+        string code = string.Concat(generator.Generate([words, item], services).Select(f => f.Content));
+        List<PacketSchema> packets = [words, item];
+        foreach (string name in Identifier().Matches(code).Select(m => m.Value).Distinct().Where(n => n is not ("Words" or "Item" or "Structure" or "Kind")))
         {
             PacketSchema packet = Packets.Create(name, (ushort)(packets.Count + 1), ("Id", Packets.Int32), ("Name", text));
             try
             {
-                _ = generator.Generate([words, packet]);
+                _ = generator.Generate([words, item, packet], services);
                 packets.Add(packet);
             }
             catch (InvalidContractException)
@@ -113,8 +172,9 @@ public sealed partial class NameConformanceTests : WireConformance
             }
         }
         Assert.True(packets.Count > 10);
+        ServiceSchema everything = new("Everything", [.. packets.Select((p, i) => new ServiceCall($"Call{i}", p, p, IsStream: false))]);
 
-        foreach (GeneratedFile file in generator.Generate(packets))
+        foreach (GeneratedFile file in generator.Generate(packets, [.. services, everything]))
         {
             string path = Path.Combine(Folder, file.Path);
             _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);

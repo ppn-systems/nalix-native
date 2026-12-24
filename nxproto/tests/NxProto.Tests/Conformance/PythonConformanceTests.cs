@@ -17,7 +17,7 @@ public sealed class PythonConformanceTests : WireConformance
 
         await Task.WhenAll(
             RunAsync("python3", ["-W", "error", "-m", "unittest", "tests/test_packets.py"]),
-            this.CheckPythonTypesAsync(),
+            this.CheckPythonTypesAsync("src/packets.py", "tests/test_packets.py"),
             CheckAsync(types, hasNull: false, "python3", "-W", "error", driver));
     }
 
@@ -31,7 +31,10 @@ public sealed class PythonConformanceTests : WireConformance
             from datetime import datetime, timedelta, timezone
             from decimal import Decimal
 
-            from packets import AllTypes, Collections, DateTime, Enumerations, Int32Int32Tuple, Large, Mood, PacketHeader, Rights, Signed, Tuples
+            from packets import (
+                AllTypes, ByteInt64BooleanInt16Int32MemoryTuple, Collections, DateTime, Enumerations, Int32Int32Tuple, Large, Mood, PacketHeader,
+                Rights, Signed, Tuples
+            )
 
 
             def again(**members):
@@ -92,6 +95,17 @@ public sealed class PythonConformanceTests : WireConformance
             ).items():
                 refused(lambda: AllTypes(**{name: value}).encode())
             refused(lambda: AllTypes(header=PacketHeader(65536)).encode())
+
+            # Numbers that travel together, and lists of them, are refused like single ones.
+            refused(lambda: Tuples(mixed=ByteInt64BooleanInt16Int32MemoryTuple(item1=256)).encode())
+            refused(lambda: Collections(rows=[[1, 2**31]]).encode())
+            data = Tuples().encode()
+            refused(lambda: Tuples.decode(data[:9]))
+            data = Collections(rows=[[1, 2, 3]]).encode()
+            assert Collections.decode(data).rows == [[1, 2, 3]]
+            at = data.index(bytes([3, 0, 0, 0, 1, 0, 0, 0, 2]))
+            for count in (b"\xff\xff\xff\x7f", b"\xfe\xff\xff\xff"):
+                refused(lambda: Collections.decode(data[:at] + count + data[at + 4:]))
 
             # A count that cannot be true is refused before anything is allocated for it.
             refused(lambda: Collections.decode(PacketHeader(Collections.OPCODE).encode() + b"\xff\xff\xff\x7f" + bytes(100)))

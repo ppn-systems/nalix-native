@@ -436,3 +436,25 @@ nalix_status_t sensor_reading_next(SensorReading* pkt, nalix_stream_t* stream)
     nalix_packet_free(&received);
     return status;
 }
+
+nalix_status_t chat_client_login(nalix_session_t* session, const LoginRequest* message, uint32_t timeout_ms, LoginReply* reply)
+{
+    if (!reply) return NALIX_INVALID_ARGUMENT;
+    nalix_packet_t received;
+    nalix_status_t status = login_request_request(session, message, timeout_ms, &received);
+    memset(reply, 0, sizeof(*reply)); // only now: it may be the message
+    if (status != NALIX_OK) return status;
+    status = login_reply_read(reply, &received);
+    nalix_packet_free(&received);
+    return status;
+}
+
+nalix_status_t chat_client_history(nalix_session_t* session, const HistoryQuery* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out)
+{
+    return history_query_stream(session, message, inactivity_timeout_ms, out);
+}
+
+nalix_status_t chat_client_post(nalix_session_t* session, const ChatMessage* message)
+{
+    return chat_message_send(session, message);
+}

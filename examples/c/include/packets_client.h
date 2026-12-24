@@ -57,6 +57,18 @@ nalix_status_t sensor_reading_stream(nalix_session_t* session, const SensorReadi
 nalix_status_t sensor_reading_read(SensorReading* pkt, const nalix_packet_t* received);
 nalix_status_t sensor_reading_next(SensorReading* pkt, nalix_stream_t* stream);
 
+// The calls of the services. A reply is read already, and empty after a failure. Read a stream with the *_next of its
+// packets and close it.
+
+/** What a client can ask of the chat. */
+
+/** Signs a user in. */
+nalix_status_t chat_client_login(nalix_session_t* session, const LoginRequest* message, uint32_t timeout_ms, LoginReply* reply);
+/** Returns older messages, the newest first. */
+nalix_status_t chat_client_history(nalix_session_t* session, const HistoryQuery* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
+/** Shows a message to everyone. */
+nalix_status_t chat_client_post(nalix_session_t* session, const ChatMessage* message);
+
 #ifdef __cplusplus
 }
 #endif

@@ -18,7 +18,7 @@ internal static class TypeScriptTypeMapper
     [
         "AnyPacket", "Array", "ArrayBuffer", "BigInt", "DataView", "Date", "DateTime", "DateTimeOffset", "Guid", "Map", "Math",
         "Number", "Object", "Omit", "PacketHeader", "PacketInit", "Partial", "RangeError", "ReadonlyMap", "TextDecoder",
-        "TextEncoder", "Uint8Array", "WireReader", "WireWriter", "decodePacket"
+        "TextEncoder", "Uint8Array", "WireReader", "WireWriter", "decodePacket", "decoder", "encoder"
     ];
 
     /// <summary>Returns the name of a property.</summary>

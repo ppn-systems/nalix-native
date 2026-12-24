@@ -83,8 +83,8 @@ pub fn read_packet(data: &[u8]) -> Result<Option<String>, PacketError> {
 
 `ChatMessage::decode` reads one kind of packet alone, `PacketHeader::decode` just the header.
 
-The module works without `std`. Leave `packets_client.rs` out: only that one needs the client. `packets_client.c` and
-`packets_client.h` are the same for C.
+The module works without `std`. Leave `packets_client.rs` out: only that one needs the client. So it is with the files
+named `packets_client` in the other languages.
 
 ## TypeScript
 
@@ -127,6 +127,8 @@ def read_packet(data: bytes) -> str | None:
 - **Arguments**: packets and structures are dataclasses whose arguments have the order of the wire. Give them by name, as that
   order can change with the contracts. The header can only be given by name.
 - **Header only**: `PacketHeader.decode` reads just the header.
+- **Speed**: numbers next to each other in a contract are read and written in one step, as are lists of them. Declare them
+  together where packets are large or many.
 - **Tests**: `python -m unittest tests/test_packets.py`, or pytest.
 
 ## Packets that belong to no contract

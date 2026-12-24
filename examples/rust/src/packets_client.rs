@@ -4,6 +4,7 @@
 //! Lets sessions of the crate `nalix-native` send and receive the packets. Declare it next to them:
 //! `mod packets; mod packets_client;`
 #![cfg_attr(rustfmt, rustfmt_skip)]
+#![allow(dead_code, clippy::new_ret_no_self, clippy::wrong_self_convention)]
 
 use super::packets::*;
 
@@ -15,4 +16,40 @@ nalix::packet_messages! {
     SensorReading,
     ; stream:
     HistoryItem,
+}
+
+/// What a client can ask of the chat.
+#[derive(Clone, Copy)]
+pub struct ChatClient<'a>(pub &'a nalix::Session);
+
+impl ChatClient<'_> {
+    /// Signs a user in.
+    pub fn login(&self, message: &LoginRequest) -> nalix::Result<LoginReply> {
+        self.0.request(message)
+    }
+
+    /// `login` with options.
+    pub fn login_with(&self, message: &LoginRequest, options: &nalix::RequestOptions) -> nalix::Result<LoginReply> {
+        self.0.request_with(message, options)
+    }
+
+    /// Returns older messages, the newest first.
+    pub fn history(&self, message: &HistoryQuery) -> nalix::Result<nalix::PacketStream<HistoryItem>> {
+        self.0.stream(message)
+    }
+
+    /// `history` with options.
+    pub fn history_with(&self, message: &HistoryQuery, options: &nalix::StreamOptions) -> nalix::Result<nalix::PacketStream<HistoryItem>> {
+        self.0.stream_with(message, options)
+    }
+
+    /// Shows a message to everyone.
+    pub fn post(&self, message: &ChatMessage) -> nalix::Result<u16> {
+        self.0.send(message)
+    }
+
+    /// `post` with a say in whether the packet is encrypted.
+    pub fn post_with(&self, message: &ChatMessage, encrypt: bool) -> nalix::Result<u16> {
+        self.0.send_with(message, encrypt)
+    }
 }

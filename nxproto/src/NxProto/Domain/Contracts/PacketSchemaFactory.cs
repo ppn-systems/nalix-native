@@ -7,32 +7,42 @@ using NxProto.Domain.Wire;
 namespace NxProto.Domain.Contracts;
 
 /// <summary>
-/// Turns C# contracts into packet schemas.
+/// Turns C# contracts into schemas.
 /// </summary>
 public static class PacketSchemaFactory
 {
-    /// <summary>Returns the schema of every contract.</summary>
+    /// <summary>Returns the schema of every packet.</summary>
+    /// <exception cref="InvalidContractException">Some packets cannot be generated; it names all of them.</exception>
+    public static List<PacketSchema> Create(IEnumerable<PacketContract> contracts) => Create(contracts, []).Packets;
+
+    /// <summary>Returns the schema of every packet and of every service that uses them.</summary>
     /// <exception cref="InvalidContractException">Some contracts cannot be generated; it names all of them.</exception>
-    public static List<PacketSchema> Create(IEnumerable<PacketContract> contracts)
+    public static (List<PacketSchema> Packets, List<ServiceSchema> Services) Create(
+        IEnumerable<PacketContract> contracts, IEnumerable<ServiceContract> services)
     {
         ArgumentNullException.ThrowIfNull(contracts);
+        ArgumentNullException.ThrowIfNull(services);
 
         PacketContract[] all = [.. contracts];
         List<string> problems = [];
         List<PacketSchema> schemas = [];
+        Dictionary<string, PacketSchema?> byName = [];
         foreach (PacketContract contract in all)
         {
+            byName[contract.FullName] = null;
             int known = problems.Count;
             List<WireField> fields = CreateFields(contract, problems);
             if (problems.Count == known)
             {
                 schemas.Add(new PacketSchema(contract.Name, contract.Opcode, fields) { Summary = contract.Summary });
+                byName[contract.FullName] = schemas[^1];
             }
         }
 
         problems.AddRange(FindSharedOpcodes(all));
         problems.AddRange(FindSharedNames(schemas));
-        return problems.Count == 0 ? schemas : throw new InvalidContractException(problems);
+        List<ServiceSchema> calls = ServiceSchemaFactory.Create(services, byName, problems);
+        return problems.Count == 0 ? (schemas, calls) : throw new InvalidContractException(problems);
     }
 
     private static List<WireField> CreateFields(PacketContract contract, List<string> problems)

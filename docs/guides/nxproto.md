@@ -35,13 +35,59 @@ public sealed partial class ChatMessage : PacketBase<ChatMessage>, IPacketStatic
   With `IPacketStreamTerminator` and a member `bool IsTerminator` of its own, its last one can say that it holds no data:
   calls that collect a stream leave that one out, as in C#. An `IsTerminator` that is computed from other members does not
   travel, so the clients know nothing of it.
-- Interfaces with `[RpcService]` are ignored: call the packets they use yourself.
+- Interfaces with `[RpcService]` become [clients](#services).
 - Names have to stay different in the generated code, where `UserId` and `User_Id` are both `user_id`, and a type cannot have
   the name of one the code brings along, such as `PacketHeader` or `AnyPacket`. NxProto names what clashes.
 - Nalix writes no text or collection above 1,048,576 bytes or items, unless its options say so. Generated code does not
   check that.
 
 [`examples/contracts`](../../examples/contracts) is a complete project.
+
+### Services
+
+An interface with `[RpcService]` says which packet answers which. The C# client, in the package `Nalix.SDK`, takes the same
+one in `session.CreateRpcClient<IChat>()`:
+
+```csharp
+/// <summary>What a client can ask of the chat.</summary>
+[RpcService]
+public interface IChat
+{
+    /// <summary>Signs a user in.</summary>
+    ValueTask<LoginReply> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns older messages, the newest first.</summary>
+    RpcStream<HistoryItem> HistoryAsync(HistoryQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>Shows a message to everyone.</summary>
+    ValueTask PostAsync(ChatMessage message, CancellationToken cancellationToken = default);
+}
+```
+
+The other languages get a `ChatClient` with a method for each. It only forwards to the session it is given, and takes the same
+options, so a wrong pair of packets no longer compiles:
+
+| | |
+| :--- | :--- |
+| TypeScript | `const reply = await new ChatClient(session).login(new LoginRequest({ user, password }))` |
+| Rust | `let reply = ChatClient(&session).login(&request)?;`, and `login_with(&request, &options)` |
+| Python | `reply = ChatClient(session).login(LoginRequest(user, password), timeout=5.0)` |
+| Python, asyncio | `reply = await AsyncChatClient(session).login(LoginRequest(user, password))` |
+| C | `chat_client_login(session, &request, 0, &reply)`, then `login_reply_free` if the reply has one |
+
+| In C# | |
+| :--- | :--- |
+| `Task<T>`, `ValueTask<T>` or `RpcCall<T>` | Sends the packet and waits for a `T` |
+| `RpcStream<T>` | Sends the packet and reads every `T` up to the last one. `T` needs a serialized `bool IsEndOfStream` |
+| `Task` or `ValueTask` | Sends the packet and waits for nothing |
+
+- The first parameter is the packet to send. After it can come what the C# client knows: `RequestOptions`,
+  `CancellationToken`, `bool? encrypt` and `Func<T, bool>`. Those do not travel. Anything else is an error: make it a member
+  of the packet.
+- Packets have to be among the contracts, and an answer needs an opcode.
+- `IChat` becomes `ChatClient`, and `LoginAsync` becomes `login`. Methods of base interfaces are included.
+- The host does not implement the interface. It still has a handler for each packet.
+- Neither the interface nor its methods can be generic, and there are no overloads. An interface without methods is left out.
 
 ## Generating code
 
@@ -105,12 +151,18 @@ With npm, a script `"prebuild": "nxproto ../contracts/Chat.Contracts.csproj --ts
 | :--- | :--- |
 | C | `include/packets.h`, `src/packets.c`, `include/packets_client.h`, `src/packets_client.c`, `tests/packets_test.c` |
 | Rust | `src/packets.rs`, `src/packets_client.rs`, `src/packets_tests.rs` |
-| TypeScript | `src/packets.ts`, `tests/packets.test.ts` |
-| Python | `src/packets.py`, `tests/test_packets.py` |
+| TypeScript | `src/packets.ts`, `tests/packets.test.ts`; `src/packets_client.ts` when there is a service |
+| Python | `src/packets.py`, `tests/test_packets.py`; `src/packets_client.py` when there is a service |
 
-The files named `packets_client` connect the packets to the [native client](../../clients/native); leave them out if you do
-not use it. The TypeScript and Python clients need none. The tests check that every packet survives a round trip. Generate
-again whenever the contracts change, and do not edit the files.
+The files named `packets_client` need the [client](../README.md#guides) of the language: they hold the [services](#services),
+and in C and Rust what connects the packets to a session. Leave them out if you do not use it. No other file knows of them.
+The tests check that every packet survives a round trip.
+
+Generate again whenever the contracts change, and do not edit the files. NxProto deletes none: when the last service is gone,
+remove its file in TypeScript and Python yourself.
+
+In Python, `packets_client.py` finds `packets.py` next to it, whether both are in a package or `src` is a folder where Python
+looks for modules. In a package, `mypy` does not check what the calls take and return; Pyright does.
 
 A packet has the same parts everywhere, named in the style of the language:
 

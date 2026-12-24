@@ -7,12 +7,17 @@
 - **Generated code** refuses data that goes on after a packet, as Nalix does. `decode` in Rust and TypeScript and `*_read` and
   `*_next` in C fail, where they left out what a newer host had added. `*_decode` in C still returns how much it read.
 - Two packets with the same opcode are an error, as they are for the compiler of Nalix.
-- A packet or type cannot be named `AnyPacket`, nor `Object` or `decodePacket` in TypeScript.
+- A packet or type cannot be named `AnyPacket`, nor `Object`, `decodePacket`, `encoder` or `decoder` in TypeScript.
+- Interfaces with `[RpcService]` were ignored and are now generated. One that no client could call, such as with a parameter
+  that is not a packet, is an error.
 - C members with a name that GNU C, `errno.h` or C++ takes end in an underscore: `linux_`, `unix_`, `errno_`, `thread_local_`,
   `static_assert_`, `bitand_`, `wchar_t_` and the like.
 
 ### Added
 
+- **Services**: an interface with `[RpcService]` becomes a class with a method for every call, such as `ChatClient.login`, which
+  knows the packets it sends and gets back. In Rust and C it is in the `packets_client` file they had already; TypeScript and
+  Python get one when there is a service, the latter for both of its sessions.
 - **Python**: `--python` writes dataclasses with type hints for Python 3.10 and later, which need only the standard library.
 - `AnyPacket` reads whichever packet arrives: `AnyPacket::decode` in Rust, `decodePacket` in TypeScript, `decode_packet` in
   Python, `any_packet_decode` and `any_packet_free` in C.
@@ -21,6 +26,12 @@
 - `--check` writes nothing and exits with 1 when files differ from the contracts.
 - Rust clients learn from `packets_client.rs` which packets have an `IsTerminator`, and collect a stream without its
   terminator. This needs `nalix-native` 0.4.0.
+
+### Faster
+
+- **TypeScript**: packets with short text take about half the time to write, and lists a third less to read.
+- **C**: built with GCC, packets of numbers take about half the time with `-Os`, without larger code, and 20 to 50 percent less
+  with `-O2`. Clang gains little; with `-O2` it writes 1000 numbers of a list in 0.4 instead of 0.1 µs.
 
 ### Fixed
 

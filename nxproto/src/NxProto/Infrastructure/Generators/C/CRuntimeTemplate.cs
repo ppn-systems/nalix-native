@@ -15,6 +15,10 @@ internal static class CRuntimeTemplate
     public static void Write(CodeBuilder code, IReadOnlyList<WireType> types)
     {
         WriteBuffer(code);
+        if (types.Any(t => t is WireType.Text or WireType.Binary or WireType.Opaque { Kind: not (OpaqueKind.DateTime or OpaqueKind.DateTimeOffset) }))
+        {
+            WriteBytes(code);
+        }
         if (types.Any(t => t is WireType.Padding))
         {
             WritePadding(code);
@@ -40,6 +44,23 @@ internal static class CRuntimeTemplate
         }
         WriteHeaderFunctions(code);
     }
+
+    private static void WriteBytes(CodeBuilder code) => code.AppendLine("""
+        static void nx_put(NxWriter* w, const void* data, size_t size)
+        {
+            if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
+            if (w->buf) memcpy(w->buf + w->used, data, size);
+            w->used += size;
+        }
+
+        static void nx_get(NxReader* r, void* data, size_t size)
+        {
+            if (!r->ok || size > r->size - r->used) { r->ok = false; memset(data, 0, size); return; }
+            memcpy(data, r->buf + r->used, size);
+            r->used += size;
+        }
+
+        """);
 
     private static void WritePadding(CodeBuilder code) => code.AppendLine("""
         static void nx_put_zeros(NxWriter* w, size_t size)
@@ -69,33 +90,23 @@ internal static class CRuntimeTemplate
         typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
         typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
-        static void nx_put(NxWriter* w, const void* data, size_t size)
-        {
-            if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
-            if (w->buf) memcpy(w->buf + w->used, data, size);
-            w->used += size;
-        }
-
-        static void nx_get(NxReader* r, void* data, size_t size)
-        {
-            if (!r->ok || size > r->size - r->used) { r->ok = false; memset(data, 0, size); return; }
-            memcpy(data, r->buf + r->used, size);
-            r->used += size;
-        }
-
         static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
         {
-            uint8_t bytes[8];
-            for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
-            nx_put(w, bytes, size);
+            if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
+            if (w->buf) {
+                uint8_t* bytes = w->buf + w->used;
+                for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
+            }
+            w->used += size;
         }
 
         static uint64_t nx_get_le(NxReader* r, size_t size)
         {
-            uint8_t bytes[8];
+            if (!r->ok || size > r->size - r->used) { r->ok = false; return 0; }
+            const uint8_t* bytes = r->buf + r->used;
             uint64_t value = 0;
-            nx_get(r, bytes, size);
             for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
+            r->used += size;
             return value;
         }
 
@@ -279,7 +290,7 @@ internal static class CRuntimeTemplate
                     nx_put_le(w, (uint64_t)value, 8);
                     nx_put_le(w, (uint64_t)((UInt128)value >> 64), 8);
                     #else
-                    nx_put(w, value.data, 16);
+                    for (int i = 0; i < 16; i++) nx_put_le(w, value.data[i], 1);
                     #endif
                     """,
                     $"""
@@ -287,7 +298,7 @@ internal static class CRuntimeTemplate
                     UInt128 low = nx_get_le(r, 8);
                     value = ({type})(low | ((UInt128)nx_get_le(r, 8) << 64));
                     #else
-                    nx_get(r, value.data, 16);
+                    for (int i = 0; i < 16; i++) value.data[i] = (uint8_t)nx_get_le(r, 1);
                     #endif
                     """,
                     Bytewise(type));

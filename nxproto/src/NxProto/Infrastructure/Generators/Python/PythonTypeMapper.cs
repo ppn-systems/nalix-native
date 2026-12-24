@@ -68,6 +68,7 @@ internal static class PythonTypeMapper
         WireType.Opaque => $"w.fixed({value}, {type.MinimumSize})",
         WireType.Text => $"w.text({value})",
         WireType.Binary => $"w.binary({value})",
+        WireType.Sequence { Element: WireType.Scalar element } when Layout(element) is { } layout => $"w.numbers({value}, \"{layout}\")",
         WireType.Sequence sequence => $"w.sequence({value}, {Writer(sequence.Element)})",
         WireType.Map map => $"w.pairs({value}{(IsHashable(map.Key) ? ".items()" : "")}, {Writer(map.Key)}, {Writer(map.Value)})",
         WireType.Nullable nullable => $"w.optional({value}, {Writer(nullable.Value)})",
@@ -89,6 +90,7 @@ internal static class PythonTypeMapper
         WireType.Opaque => $"r.fixed({type.MinimumSize})",
         WireType.Text => "r.text()",
         WireType.Binary => "r.binary()",
+        WireType.Sequence { Element: WireType.Scalar element } when Layout(element) is { } layout => $"r.numbers(\"{layout}\")",
         WireType.Sequence sequence => $"r.sequence({sequence.Element.MinimumSize}, {Reader(sequence.Element)})",
         WireType.Map map when IsHashable(map.Key) => $"dict({ReadPairs(map)})",
         WireType.Map map => ReadPairs(map),
@@ -96,6 +98,32 @@ internal static class PythonTypeMapper
         WireType.Composite composite => $"{composite.Name}._read(r)",
         _ => throw Unsupported(type)
     };
+
+    /// <summary>Returns how the module <c>struct</c> names a type, or null when it does not know it.</summary>
+    public static string? Layout(WireType type) => type switch
+    {
+        WireType.Padding padding => $"{padding.Size}x",
+        WireType.Enumeration { IsFlags: false } enumeration => Layout(enumeration.Number),
+        WireType.Scalar scalar => scalar.Kind switch
+        {
+            ScalarKind.Bool => "?",
+            ScalarKind.UInt8 => "B",
+            ScalarKind.Int8 => "b",
+            ScalarKind.UInt16 => "H",
+            ScalarKind.Int16 => "h",
+            ScalarKind.UInt32 => "I",
+            ScalarKind.Int32 => "i",
+            ScalarKind.UInt64 => "Q",
+            ScalarKind.Int64 => "q",
+            ScalarKind.Single => "f",
+            ScalarKind.Double => "d",
+            _ => null
+        },
+        _ => null
+    };
+
+    /// <summary>Returns an expression that makes a value of <paramref name="value"/>, which <c>struct</c> read.</summary>
+    public static string FromLayout(WireType type, string value) => type is WireType.Enumeration enumeration ? $"{enumeration.Name}({value})" : value;
 
     /// <summary>
     /// Whether a value can be the key of a <c>dict</c>. Structures can when all of their members can: they are frozen where

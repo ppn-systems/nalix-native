@@ -33,8 +33,8 @@ public sealed class GeneratedNamesTests
     [Theory]
     [InlineData("c", "AnyPacket", "PacketHeader", "NxReader", "Text", "TextArray", "Int32TextMap", "Int32TextEntry", "OptionalInt32", "Guid")]
     [InlineData("rust", "AnyPacket", "PacketHeader", "PacketError", "String", "Vec", "Option", "Result", "Reader")]
-    [InlineData("ts", "AnyPacket", "decodePacket", "Object", "PacketHeader", "WireReader", "Uint8Array", "Map", "Math", "DataView")]
-    [InlineData("python", "AnyPacket", "decode_packet", "PacketHeader", "None", "UUID", "ValueError", "Union", "_Reader", "int", "class")]
+    [InlineData("ts", "AnyPacket", "decodePacket", "encoder", "decoder", "Object", "PacketHeader", "WireReader", "Uint8Array", "Map", "Math", "DataView")]
+    [InlineData("python", "Any", "AnyPacket", "decode_packet", "PacketHeader", "None", "UUID", "ValueError", "Union", "_Reader", "int", "class")]
     public void TypesTheCodeNeedsItself_AreRefused(string generator, params string[] names) => Assert.All(names, name =>
     {
         PacketSchema user = Packets.Create("User", 1,

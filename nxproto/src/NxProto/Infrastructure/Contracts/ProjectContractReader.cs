@@ -27,7 +27,7 @@ public sealed class ProjectContractReader : IContractReader
 
         ProjectLoader loader = new();
         CSharpCompilation compilation = await loader.LoadAsync(path, cancellationToken).ConfigureAwait(false);
-        return new ContractSet(Read(compilation, cancellationToken))
+        return Read(compilation, cancellationToken) with
         {
             OtherProjects = [.. loader.Loaded
                 .Where(p => p.Compilation != compilation && TypesIn(p.Compilation, cancellationToken).Any(SymbolContractReader.IsPacket))
@@ -37,12 +37,13 @@ public sealed class ProjectContractReader : IContractReader
 
     /// <summary>Reads the contracts of a compilation, in the order they are declared.</summary>
     /// <exception cref="InvalidOperationException">The packages of the project are missing.</exception>
-    public static List<PacketContract> Read(CSharpCompilation compilation, CancellationToken cancellationToken = default)
+    public static ContractSet Read(CSharpCompilation compilation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(compilation);
 
-        return SymbolContractReader.Read(
-            compilation, TypesIn(compilation, cancellationToken), "Run 'dotnet restore' on the project first.");
+        const string Advice = "Run 'dotnet restore' on the project first.";
+        INamedTypeSymbol[] types = [.. TypesIn(compilation, cancellationToken)];
+        return new ContractSet(SymbolContractReader.Read(compilation, types, Advice), SymbolServiceReader.Read(types, Advice));
     }
 
     private static IEnumerable<INamedTypeSymbol> TypesIn(CSharpCompilation compilation, CancellationToken cancellationToken)

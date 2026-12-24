@@ -18,17 +18,19 @@ public sealed class CCodecGenerator : ICodecGenerator
     public string Id => "c";
 
     /// <inheritdoc/>
-    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
+    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         ArgumentNullException.ThrowIfNull(packets);
-        GeneratedNames.Check(packets, CNaming.TypesFor(packets), CNaming.Function, CNaming.Field, CNaming.Macro);
+        ArgumentNullException.ThrowIfNull(services);
+        GeneratedNames.Check(
+            packets, CNaming.TypesFor(packets), CNaming.Function, CNaming.Field, CNaming.Macro, services, c => [CNaming.Function(c.Name)]);
         CNaming.CheckConstants(packets);
         return
         [
             new GeneratedFile("include/packets.h", CHeaderTemplate.Render(packets)),
             new GeneratedFile("src/packets.c", CSourceTemplate.Render(packets)),
-            new GeneratedFile("include/packets_client.h", CClientTemplate.RenderHeader(packets)),
-            new GeneratedFile("src/packets_client.c", CClientTemplate.RenderSource(packets)),
+            new GeneratedFile("include/packets_client.h", CClientTemplate.RenderHeader(packets, services)),
+            new GeneratedFile("src/packets_client.c", CClientTemplate.RenderSource(packets, services)),
             new GeneratedFile("tests/packets_test.c", CTestTemplate.Render(packets))
         ];
     }
