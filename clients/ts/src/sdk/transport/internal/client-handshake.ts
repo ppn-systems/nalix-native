@@ -8,6 +8,7 @@ import { concatBytes, constantTimeEquals, isAllZero } from '../../../codec/secur
 import { HandshakeX25519 } from '../../../codec/security/handshake-x25519.js';
 import { solvePowChallenge } from '../../../codec/security/proof-of-work-solver.js';
 import { HandshakeOptions, HandshakeResult, INegotiationChannel } from '../i-transport-session.js';
+import { abortable } from './abort.js';
 
 interface ServerChallenge {
   ephemeralKey: Uint8Array;
@@ -94,7 +95,8 @@ export class ClientHandshake {
       (p) => p.header.opcode === ProtocolOpCode.POW_CHALLENGE
     );
     const challenge = decodePowChallenge(reply.payload);
-    const solution = await solvePowChallenge(challenge, this._deadline);
+    const { signal } = this._options;
+    const solution = await abortable(solvePowChallenge(challenge, this._deadline, undefined, signal), signal);
 
     // The proof is pipelined: no reply, SessionInit follows immediately.
     this._channel.send(systemPacket(ProtocolOpCode.POW_PROOF, encodePowProof(challenge, solution), PacketPriority.URGENT), {
@@ -208,7 +210,7 @@ export class ClientHandshake {
     if (timeoutMs <= 0) {
       throw new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `Handshake did not complete within ${this._timeoutMs}ms`);
     }
-    return this._channel.request(packet, { timeoutMs, encrypt: false, predicate });
+    return this._channel.request(packet, { timeoutMs, signal: this._options.signal, encrypt: false, predicate });
   }
 }
 

@@ -15,6 +15,7 @@ import {
   ITransportSession,
   ResumeOptions,
 } from '../i-transport-session.js';
+import { throwIfAborted } from '../internal/abort.js';
 import { SessionState } from '../session-state.js';
 
 /** Whether the state holds what a resume needs. */
@@ -27,7 +28,7 @@ export function hasResumeState(state: SessionState): boolean {
  * Matches ResumeExtensions.ResumeSessionAsync in the C# SDK.
  *
  * Returns NONE on success, otherwise why the resume did not happen. Throws UNAUTHENTICATED when the server's proof
- * does not verify, because then the peer does not hold the session key.
+ * does not verify, because then the peer does not hold the session key, and CANCELLED when `signal` is aborted.
  */
 export async function resumeSession(channel: INegotiationChannel, options?: ResumeOptions): Promise<ProtocolReason> {
   if (!channel.isConnected) {
@@ -44,6 +45,7 @@ export async function resumeSession(channel: INegotiationChannel, options?: Resu
   try {
     response = await channel.request(createResumeRequest(secret, state.sessionToken), {
       timeoutMs: options?.timeoutMs ?? channel.config.resumeTimeoutMs,
+      signal: options?.signal,
       encrypt: false,
       predicate: (p) =>
         p.header.opcode === ProtocolOpCode.SESSION_SIGNAL &&
@@ -51,6 +53,7 @@ export async function resumeSession(channel: INegotiationChannel, options?: Resu
         p.payload[0] === SessionResumeStage.RESPONSE,
     });
   } catch (err) {
+    throwIfAborted(options?.signal);
     const reason = resumeFailureReason(err);
     if (reason === null) {
       throw err;
@@ -82,8 +85,9 @@ export async function connectWithResume(
   session: ITransportSession,
   options?: ConnectWithResumeOptions
 ): Promise<ConnectWithResumeResult> {
+  const { signal } = options ?? {};
   if (!session.isConnected) {
-    await session.connect();
+    await session.connect({ signal });
   }
 
   let reason = ProtocolReason.NONE;
@@ -96,7 +100,7 @@ export async function connectWithResume(
     try {
       reason = await session.resumeSession(options);
     } catch (err) {
-      if (!fallback) {
+      if (!fallback || signal?.aborted) {
         throw err;
       }
       reason = ProtocolReason.NETWORK_ERROR;
@@ -112,10 +116,10 @@ export async function connectWithResume(
     if (!fallback) {
       throw new NalixStatus(StatusCode.UNAVAILABLE, `Session resume failed: ${ProtocolReason[reason] || reason}`, { reason });
     }
-    await session.reconnectForResumeFallback();
+    await session.reconnectForResumeFallback({ signal });
   }
 
-  await session.handshake();
+  await session.handshake({ signal });
   return { resumed: false, reason };
 }
 

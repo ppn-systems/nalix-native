@@ -16,7 +16,7 @@ import {
   WebSocketSession,
   WebSocketSessionOptions,
 } from '../src/index.js';
-import { FakeWs, MockHost, plainFrame, serverFrame, withFakeWs } from './support.js';
+import { FakeWs, afterReply, cutAt, plainFrame, serverFrame, wire, withFakeWs, withHost } from './support.js';
 
 const ECHO = 0x0300;
 const status = (code: StatusCode) => (error: unknown) => error instanceof NalixStatus && error.code === code;
@@ -27,33 +27,8 @@ async function until(condition: () => boolean): Promise<void> {
   assert.ok(condition(), `timed out waiting for ${condition}`);
 }
 
-/** The opcodes a socket carried, those in plaintext marked with a minus sign. */
-const wire = (socket: FakeWs) =>
-  socket.sent.map((bytes) => {
-    const { opcode, flags } = Packet.decode(bytes).header;
-    return `${flags & PacketFlags.ENCRYPTED ? '' : '-'}${opcode.toString(16)}`;
-  });
-
 const HANDSHAKE = ['-0', '-3']; // SESSION_INIT and SESSION_PROOF; the server key is known already
 const RESUME = '-2';
-
-/** Runs a test with sockets that lead to one host, which echoes application packets it can decrypt. */
-function withHost(run: (host: MockHost, sockets: FakeWs[]) => Promise<void>, onFrame?: (socket: FakeWs, opcode: number) => boolean) {
-  return withFakeWs(async () => {
-    const host = new MockHost((bytes) => FakeWs.all.at(-1)!.deliver(bytes));
-    (globalThis as any).WebSocket = class extends FakeWs {
-      override send(bytes: Uint8Array) {
-        super.send(bytes);
-        const { opcode, flags, sequenceId } = Packet.decode(bytes).header;
-        if (onFrame?.(this, opcode)) return;
-        if (opcode < 0x0100) return host.onFrame(bytes);
-        assert.ok(flags & PacketFlags.ENCRYPTED, 'application packets must be encrypted');
-        setTimeout(() => this.deliver(serverFrame(opcode, new Uint8Array([7]), host.sessionKey!, ++host.sendSeq, sequenceId)), 1);
-      }
-    };
-    await run(host, FakeWs.all);
-  });
-}
 
 const options: WebSocketSessionOptions = { url: 'ws://fake.invalid/ws', autoReconnect: true, reconnectIntervalMs: 2 };
 
@@ -155,7 +130,7 @@ test(
     host.resumeReason = ProtocolReason.SESSION_EXPIRED;
     let rekey: Promise<void> | undefined;
     session.onStateChange((state) => {
-      if (state === ConnectivityState.READY) rekey ??= session.rekey(30);
+      if (state === ConnectivityState.READY) rekey ??= session.rekey(250);
     });
     sockets[0].serverClose(1006, '', false);
     await until(() => rekey !== undefined);
@@ -242,6 +217,296 @@ test(
   )
 );
 
+for (const when of [ConnectivityState.CONNECTING, ConnectivityState.READY]) {
+  test(
+    `recovery: connectWithResume() called when an automatic attempt is ${ConnectivityState[when]} shares it`,
+    withHost(async (_host, sockets) => {
+      const session = await NalixClient.connect(options);
+      const calls: Promise<{ resumed: boolean }>[] = [];
+      const order: string[] = [];
+      session.onStateChange((state) => {
+        if (state === when) calls.push(session.connectWithResume(), session.connectWithResume());
+      });
+      session.onResumed = async () => {
+        order.push('resumed');
+        // Neither waits for the attempt that waits for this callback, nor resumes again.
+        assert.equal((await session.connectWithResume()).resumed, true);
+      };
+      session.onReady(() => order.push('ready'));
+
+      sockets[0].serverClose(1006, '', false);
+      await until(() => order.includes('ready'));
+      assert.deepEqual((await Promise.all(calls)).map((r) => r.resumed), [true, true]);
+      assert.deepEqual([order, sockets.length, wire(sockets[1])], [['resumed', 'ready'], 2, [RESUME]]);
+      await session.disconnect();
+    })
+  );
+}
+
+test(
+  'recovery: connectWithResume() that shares a failed attempt can be called again at once',
+  withHost(async (_host, sockets) => {
+    const session = await NalixClient.connect({ ...options, resumeFallbackToHandshake: false });
+    let call: Promise<unknown> | undefined;
+    session.onStateChange((state) => {
+      if (state !== ConnectivityState.READY || call) return;
+      call = session.connectWithResume().catch(() => session.connectWithResume());
+    });
+    sockets[0].serverClose(1006, '', false);
+    await until(() => call !== undefined);
+    await call;
+    assert.deepEqual([session.isConnected, sockets.map(wire).slice(1)], [true, [[RESUME], [RESUME]]]);
+    await session.disconnect();
+  }, cutAt(1, ProtocolOpCode.SESSION_SIGNAL))
+);
+
+for (const [step, opcode, cut, last] of [
+  ['resume', ProtocolOpCode.SESSION_SIGNAL, [RESUME], HANDSHAKE],
+  ['handshake', ProtocolOpCode.SESSION_INIT, ['-0'], HANDSHAKE],
+] as const) {
+  test(
+    `recovery: lost during the ${step}, it goes on with the connection a state listener opens`,
+    withHost(async (host, sockets) => {
+      const session = await NalixClient.connect(options);
+      if (step === 'handshake') session.sessionState.sessionToken = 0n; // nothing to resume
+      host.resumeReason = ProtocolReason.SESSION_EXPIRED;
+      let losses = 0;
+      let own: Promise<void> | undefined;
+      let ready = false;
+      session.onStateChange((state) => {
+        if (state === ConnectivityState.TRANSIENT_FAILURE && ++losses === 2) own = session.connect();
+      });
+      session.onReady(() => (ready = true));
+
+      sockets[0].serverClose(1006, '', false);
+      await until(() => ready);
+      await own;
+      assert.deepEqual(sockets.slice(1).map(wire), [cut, last]);
+      assert.deepEqual([losses, session.isEncrypted], [2, true]);
+      await session.disconnect();
+    }, cutAt(1, opcode))
+  );
+}
+
+/** Closes these sockets when they are about to carry a packet with this opcode. */
+const cutAll = (indexes: number[], opcode: number) => {
+  const cuts = indexes.map((index) => cutAt(index, opcode));
+  return (socket: FakeWs, sent: number) => cuts.some((cut) => cut(socket, sent));
+};
+
+for (const autoReconnect of [false, true]) {
+  test(
+    `recovery: connectWithResume() of a state listener takes over a lost handshake, autoReconnect ${autoReconnect}`,
+    withHost(async (_host, sockets) => {
+      const session = new WebSocketSession({ ...options, autoReconnect, reconnectIntervalMs: 60_000 });
+      const calls: Promise<unknown>[] = [];
+      session.onStateChange((state) => {
+        if (state === ConnectivityState.TRANSIENT_FAILURE) calls.push(session.connectWithResume());
+      });
+      await session.connectWithResume();
+      await Promise.all(calls);
+      assert.deepEqual([calls.length, sockets.map(wire)], [2, [['-0'], ['-0'], ['-0', '-1', '-3']]]);
+      await session.disconnect();
+    }, cutAll([0, 1], ProtocolOpCode.SESSION_INIT))
+  );
+}
+
+test(
+  'recovery: lost again and again during the handshake, it goes on with every connection a state listener opens',
+  withHost(async (_host, sockets) => {
+    const session = await NalixClient.connect(options);
+    session.sessionState.sessionToken = 0n; // nothing to resume
+    const own: Promise<void>[] = [];
+    session.onStateChange((state) => {
+      if (state === ConnectivityState.TRANSIENT_FAILURE && sockets.length > 1) own.push(session.connect());
+    });
+    sockets[0].serverClose(1006, '', false);
+    await session.waitUntilReady(2000);
+    await Promise.all(own);
+    assert.deepEqual(sockets.slice(1).map(wire), [['-0'], ['-0'], HANDSHAKE]);
+    await session.disconnect();
+  }, cutAll([1, 2], ProtocolOpCode.SESSION_INIT))
+);
+
+test(
+  'recovery: lost during onResumed, it goes on with the connection of a state listener and runs the callback again',
+  withHost(async (_host, sockets) => {
+    for (const how of ['connect', 'connectWithResume'] as const) {
+      sockets.length = 0;
+      const session = await NalixClient.connect(options);
+      const own: Promise<unknown>[] = [];
+      let logins = 0;
+      session.onStateChange((state) => {
+        if (state === ConnectivityState.TRANSIENT_FAILURE && sockets.length === 2) own.push(session[how]());
+      });
+      session.onResumed = async () => {
+        logins++;
+        await session.request(ECHO, 'login');
+      };
+      sockets[0].serverClose(1006, '', false);
+      await session.waitUntilReady(2000);
+      await Promise.all(own);
+      assert.deepEqual([own.length, logins, sockets.slice(1).map(wire)], [1, 2, [[RESUME, '300'], [RESUME, '300']]]);
+      await session.disconnect();
+    }
+  }, cutAt(1, ECHO))
+);
+
+test(
+  'recovery: connectWithResume() inside onResumed connects again when the connection is lost meanwhile',
+  withHost(async (_host, sockets) => {
+    const session = await NalixClient.connect(options);
+    session.onResumed = async () => {
+      await session.request(ECHO, 'login').catch(async () => {
+        await session.connectWithResume();
+        assert.equal(session.isConnected, true);
+      });
+    };
+    sockets[0].serverClose(1006, '', false);
+    await session.waitUntilReady(2000);
+    assert.deepEqual([session.isConnected, sockets.length], [true, 3]);
+    await session.disconnect();
+  }, cutAt(1, ECHO))
+);
+
+test(
+  'recovery: without resumeOnReconnect, calls of the application still share its connectWithResume()',
+  withHost(async (_host, sockets) => {
+    const session = await NalixClient.connect({ ...options, resumeOnReconnect: false });
+    const calls: Promise<{ resumed: boolean }>[] = [];
+    session.onStateChange((state) => {
+      if (state === ConnectivityState.READY) calls.push(session.connectWithResume());
+    });
+    const encryptedWhenReady: boolean[] = [];
+    session.onReady(() => encryptedWhenReady.push(wire(sockets[1]).length === 1));
+    sockets[0].serverClose(1006, '', false);
+    await until(() => calls.length === 1);
+    await sleep(0); // the attempt is over, the resume is not
+    calls.push(session.connectWithResume());
+    await session.waitUntilReady(2000);
+    assert.deepEqual((await Promise.all(calls)).map((r) => r.resumed), [true, true]);
+    assert.deepEqual([wire(sockets[1]), encryptedWhenReady], [[RESUME], [true]]);
+    await session.disconnect();
+  })
+);
+
+for (const [ends, end, code] of [
+  ['is lost', (socket: FakeWs) => socket.serverClose(1001, 'bye'), StatusCode.UNAVAILABLE],
+  ['is closed', (_socket: FakeWs, session: WebSocketSession) => session.close(), StatusCode.CANCELLED],
+] as const) {
+  test(
+    `handshake: its proof of work stops when the connection ${ends}, and nothing of it goes out on the next one`,
+    withHost(async (host, sockets) => {
+      host.powDifficulty = 60; // takes years
+      const session = new WebSocketSession({ url: options.url, connectTimeoutMs: 5000 });
+      const handshake = assert.rejects(session.connectWithResume(), status(code));
+      await until(() => sockets[0]?.sent.length === 2);
+      await sleep(20); // the puzzle has arrived
+
+      host.powDifficulty = 0;
+      const start = performance.now();
+      end(sockets[0], session);
+      await handshake;
+      assert.ok(performance.now() - start < 2000, 'not at the timeout of the handshake');
+      await session.connectWithResume();
+      assert.deepEqual(wire(sockets[1]), ['-0', '-1', '-3']);
+      await session.disconnect();
+    })
+  );
+}
+
+// ---- The first authentication ----------------------------------------------------------------------------------------
+
+const FIRST_HANDSHAKE = ['-0', '-1', '-3']; // it also asks for the key of the server
+
+test(
+  'connectWithResume: until it has authenticated the connection, packets wait or are refused',
+  withHost(async (_host, sockets) => {
+    const session = new WebSocketSession({ url: options.url });
+    const waiting: Promise<unknown>[] = [];
+    const untilReady = () => session.waitUntilReady(2000).then(() => assert.equal(session.isEncrypted, true));
+    session.onStateChange((state) => {
+      if (state !== ConnectivityState.READY) return;
+      waiting.push(session.request(ECHO, 'secret'), untilReady());
+      waiting.push(session.stream(Packet.create(0x0301, 'secret'), 0x0301, { isEnd: () => true }).next());
+      assert.throws(() => session.send(ECHO, 'secret'), status(StatusCode.UNAVAILABLE));
+    });
+    const connecting = session.connectWithResume();
+    waiting.push(session.request(ECHO, 'made before it was connected'), untilReady());
+    await connecting;
+    await Promise.all(waiting);
+    assert.deepEqual(wire(sockets[0]), [...FIRST_HANDSHAKE, '300', '300', '301']);
+    await session.disconnect();
+  })
+);
+
+test(
+  'connectWithResume: when it fails, nothing is sent until it succeeds',
+  withHost(async (host, sockets) => {
+    const session = new WebSocketSession({ url: options.url });
+    const refused = status(StatusCode.UNAVAILABLE);
+    host.forgeFinishProof = true;
+    const connecting = assert.rejects(session.connectWithResume(), status(StatusCode.UNAUTHENTICATED));
+    await assert.rejects(session.request(ECHO, 'secret', { timeoutMs: 0 }), refused);
+    await connecting;
+    await assert.rejects(session.request(ECHO, 'secret'), refused);
+    assert.throws(() => session.send(ECHO, 'secret'), refused);
+    assert.deepEqual([session.isConnected, wire(sockets[0])], [true, FIRST_HANDSHAKE]);
+
+    host.forgeFinishProof = false;
+    await session.connectWithResume();
+    await session.request(ECHO, 'secret');
+    assert.deepEqual([sockets.length, wire(sockets[0]).at(-1)], [1, '300']);
+    await session.disconnect();
+  })
+);
+
+test(
+  'connectWithResume: given up or closed, it tells the requests that wait for it',
+  withHost(async () => {
+    for (const giveUp of ['abort', 'disconnect']) {
+      const session = new WebSocketSession({ url: options.url });
+      const controller = new AbortController();
+      const { signal } = controller;
+      const connecting = assert.rejects(session.connectWithResume({ signal }), status(StatusCode.CANCELLED));
+      const code = giveUp === 'abort' ? StatusCode.UNAVAILABLE : StatusCode.CANCELLED;
+      const waiting = assert.rejects(session.request(ECHO, null, { timeoutMs: 0 }), status(code));
+      if (giveUp === 'abort') controller.abort();
+      else session.close();
+      await Promise.all([connecting, waiting]);
+    }
+  })
+);
+
+test(
+  'connectWithResume: when the server is down at first, auto-reconnect authenticates the session once it is up',
+  withHost(async (_host, sockets) => {
+    const session = new WebSocketSession(options);
+    const encryptedWhenReady: boolean[] = [];
+    session.onReady(() => encryptedWhenReady.push(session.isEncrypted));
+    const connecting = assert.rejects(session.connectWithResume(), status(StatusCode.UNAVAILABLE));
+    sockets[0].onopen = null;
+    sockets[0].serverClose(1006, '', false);
+    await connecting;
+    await session.request(ECHO, 'secret');
+    assert.deepEqual([wire(sockets[1]), encryptedWhenReady], [[...FIRST_HANDSHAKE, '300'], [true]]);
+    await session.disconnect();
+  })
+);
+
+test(
+  'connectWithResume: on an authenticated connection it does nothing, because the server would end it',
+  withHost(async (host, sockets) => {
+    const session = await NalixClient.connect({ url: options.url });
+    host.resumeReason = ProtocolReason.STATE_VIOLATION;
+    const reply = session.request(ECHO);
+    assert.deepEqual(await session.connectWithResume(), { resumed: true, reason: ProtocolReason.NONE });
+    await reply;
+    assert.deepEqual(sockets.map(wire), [[...FIRST_HANDSHAKE, '300']]);
+    await session.disconnect();
+  })
+);
+
 // ---- connect() and disconnect() overlapping --------------------------------------------------------------------------
 
 test('connect: right after close() it opens a new connection', withFakeWs(async () => {
@@ -293,6 +558,58 @@ test('connect: a listener that closes the session on READY stops it for good', w
   await sleep(20);
   assert.deepEqual([session.state, FakeWs.all.length, probes], [ConnectivityState.SHUTDOWN, 1, 0]);
 }));
+
+test('connect: while the server is closing the connection, the old one ends first', withFakeWs(async () => {
+  const session = new WebSocketSession({ url: 'ws://fake' });
+  const events: unknown[] = [];
+  session.onStateChange((state) => events.push(state));
+  session.onDisconnected((reason) => events.push(reason.code));
+  await session.connect();
+  const lost = assert.rejects(session.request(ECHO, null, { timeoutMs: 1000 }), status(StatusCode.UNAVAILABLE));
+  FakeWs.all[0].readyState = FakeWs.CLOSING; // its close frame has arrived, the close event has not
+
+  await session.connect();
+  FakeWs.all[0].serverClose(1000, '');
+  await lost;
+  const { CONNECTING, READY, TRANSIENT_FAILURE } = ConnectivityState;
+  assert.deepEqual(events, [CONNECTING, READY, TRANSIENT_FAILURE, StatusCode.UNAVAILABLE, CONNECTING, READY]);
+  assert.equal(session.isConnected, true);
+  await session.disconnect();
+}));
+
+for (const [step, reply, reason] of [
+  ['a handshake', ProtocolOpCode.SESSION_ESTABLISHED, ProtocolReason.NONE],
+  ['a resume', ProtocolOpCode.SESSION_SIGNAL, ProtocolReason.NONE],
+  ['a rejected resume', ProtocolOpCode.SESSION_SIGNAL, ProtocolReason.SESSION_EXPIRED],
+] as const) {
+  test(
+    `disconnect: at any moment after ${step}, the session stays closed`,
+    withHost(async (host, sockets) => {
+      for (let microtasks = 0; microtasks < 24; microtasks++) {
+        host.resumeReason = ProtocolReason.NONE;
+        const session = new WebSocketSession(options);
+        if (reply === ProtocolOpCode.SESSION_SIGNAL) {
+          await session.connectWithResume();
+          await session.disconnect();
+          host.resumeReason = reason;
+        }
+        await session.connect();
+        const connectedWhenReady: boolean[] = [];
+        session.onReady(() => connectedWhenReady.push(session.isConnected));
+        let opened = 0;
+        afterReply(sockets.at(-1)!, reply, microtasks, () => {
+          session.close();
+          opened = sockets.length;
+        });
+        await session.connectWithResume().catch(() => {});
+        await until(() => opened > 0);
+        await sleep(3);
+        const states = [session.state, sockets.length, connectedWhenReady.includes(false)];
+        assert.deepEqual(states, [ConnectivityState.SHUTDOWN, opened, false], `after ${microtasks} microtasks`);
+      }
+    })
+  );
+}
 
 test('connect: after close() during a reconnect attempt, auto-reconnect is armed again', withFakeWs(async () => {
   const session = new WebSocketSession(options);

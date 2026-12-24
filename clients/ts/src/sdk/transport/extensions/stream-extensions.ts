@@ -10,7 +10,7 @@ import {
 } from '../../../abstractions/networking/packets/index.js';
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { CollectOptions, CompositeOptions, StreamOptions, WaitOptions } from '../../options/stream-options.js';
-import { abortable, throwIfAborted } from '../internal/abort.js';
+import { abortable, onAbort, throwIfAborted } from '../internal/abort.js';
 import { AsyncQueue } from '../internal/async-queue.js';
 import { PacketRoutes } from '../internal/packet-routes.js';
 
@@ -18,7 +18,7 @@ import { PacketRoutes } from '../internal/packet-routes.js';
 export interface StreamHost {
   readonly routes: PacketRoutes;
   readonly requestTimeoutMs: number;
-  waitUntilReady(timeoutMs: number): Promise<void>;
+  waitUntilReady(timeoutMs: number, signal?: AbortSignal): Promise<void>;
   nextSequenceId(): number;
   send(packet: Packet, encrypt: boolean | undefined): void;
 }
@@ -28,7 +28,7 @@ export type StreamItems<S extends readonly PacketType<unknown>[]> = {
   -readonly [K in keyof S]: S[K] extends PacketType<infer T> ? T[] : never;
 };
 
-/** Sends a request and queues every reply with one of the opcodes until `remove` is called. */
+/** Sends a request and queues every reply with one of the opcodes until `remove` is called or the signal aborted. */
 async function open(
   host: StreamHost,
   request: Packet | PacketMessage,
@@ -37,8 +37,8 @@ async function open(
   readyTimeoutMs: number,
   sequenceId?: number
 ): Promise<{ queue: AsyncQueue<Packet>; remove: () => void }> {
+  await abortable(host.waitUntilReady(readyTimeoutMs, options.signal), options.signal);
   throwIfAborted(options.signal);
-  await abortable(host.waitUntilReady(readyTimeoutMs), options.signal);
 
   const source = toPacket(request);
   const { opcode, flags, priority } = source;
@@ -49,7 +49,8 @@ async function open(
     sequenceId: (sequenceId ?? source.sequenceId) || host.nextSequenceId(),
   });
   const queue = new AsyncQueue<Packet>();
-  const remove = host.routes.add({
+  let stopListening: () => void = () => {};
+  const removeRoute = host.routes.add({
     request: packet,
     accept: (reply) => {
       const wanted = opcodes.includes(reply.opcode);
@@ -58,8 +59,20 @@ async function open(
       }
       return wanted;
     },
-    end: (reason) => queue.end(reason),
+    end: (reason) => {
+      stopListening();
+      queue.end(reason);
+    },
   });
+  // Both at once, because whoever reads the queue may not come back.
+  stopListening = onAbort(options.signal, (status) => {
+    removeRoute();
+    queue.end(status);
+  });
+  const remove = () => {
+    stopListening();
+    removeRoute();
+  };
   try {
     host.send(packet, options.encrypt);
   } catch (err) {

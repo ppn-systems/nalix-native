@@ -19,12 +19,42 @@ const LZ4_MIN_MATCH = 4;
 const LZ4_LAST_LITERALS = 5;
 const LZ4_MF_LIMIT = 12;
 
-const LZ4_HASH_TABLE_SIZE = 1 << 16;
-// Reused encoder state. Entries store position + 1, so zero means empty; it is cleared per block.
-const encoderHashTable = new Uint32Array(LZ4_HASH_TABLE_SIZE);
+const LZ4_MAX_HASH_BITS = 16;
+// Reused encoder state. Entries store position + 1, so zero means empty. A block uses and clears only the part of the
+// table that suits its size: clearing all of it takes longer than compressing a small block.
+const encoderHashTable = new Uint32Array(1 << LZ4_MAX_HASH_BITS);
 
-function readU32LE(src: Uint8Array, i: number): number {
-  return (src[i] | (src[i + 1] << 8) | (src[i + 2] << 16) | (src[i + 3] << 24)) >>> 0;
+// After 2^6 positions without a match the encoder looks at every second one only, after 2^6 more at every third, and so
+// on, as the reference encoder does. Data that does not compress is passed over quickly.
+const LZ4_SKIP_SHIFT = 6;
+
+/** Runs up to this length are copied in a loop: creating the views for a bulk copy takes longer. */
+const SHORT_COPY = 32;
+
+function copyRun(dst: Uint8Array, to: number, src: Uint8Array, from: number, length: number): void {
+  if (length > SHORT_COPY) {
+    dst.set(src.subarray(from, from + length), to);
+    return;
+  }
+  for (let i = 0; i < length; i++) {
+    dst[to + i] = src[from + i];
+  }
+}
+
+/** Copies a match, which may overlap its own output: what is there already is copied again, twice as much each time. */
+function copyMatch(out: Uint8Array, op: number, offset: number, length: number): void {
+  if (length <= SHORT_COPY) {
+    for (let i = op; i < op + length; i++) {
+      out[i] = out[i - offset];
+    }
+    return;
+  }
+  const from = op - offset;
+  for (let done = 0; done < length; ) {
+    const step = Math.min(offset + done, length - done);
+    out.copyWithin(op + done, from, from + step);
+    done += step;
+  }
 }
 
 /** Writes an LZ4 length extension: a run of 255 bytes followed by the remainder. */
@@ -41,27 +71,31 @@ function writeLengthExtension(out: Uint8Array, op: number, len: number): number 
 /**
  * Encodes `src` as a raw LZ4 block (LZ4 block format, no frame magic, no checksums).
  *
- * Greedy hash-table encoder. It always returns a valid block, possibly literal-only for
- * incompressible input, and it honours the end-of-block rules that the reference decoder enforces.
+ * Greedy hash-table encoder that searches less where nothing repeats. It always returns a valid block, possibly
+ * literal-only for incompressible input, and it honours the end-of-block rules that the reference decoder enforces.
  */
 export function lz4EncodeBlock(src: Uint8Array): Uint8Array {
   const n = src.length;
+  const words = new DataView(src.buffer, src.byteOffset, n);
   const out = new Uint8Array(n + Math.floor(n / 255) + 16); // LZ4_compressBound
   const matchLimit = n - LZ4_LAST_LITERALS; // a match must end at or before this index
   const lastMatchStart = n - LZ4_MF_LIMIT; // a match must start at or before this index
   let op = 0;
   let anchor = 0; // first byte not yet emitted as part of a sequence
   let ip = 0;
+  let misses = 1 << LZ4_SKIP_SHIFT;
 
-  encoderHashTable.fill(0);
+  const hashBits = Math.min(LZ4_MAX_HASH_BITS, 33 - Math.clz32(n));
+  const hashShift = 32 - hashBits;
+  encoderHashTable.fill(0, 0, 1 << hashBits);
   while (ip <= lastMatchStart) {
-    const seq = readU32LE(src, ip);
-    const slot = Math.imul(seq, 2654435761) >>> 16;
+    const seq = words.getUint32(ip, true);
+    const slot = Math.imul(seq, 2654435761) >>> hashShift;
     const ref = encoderHashTable[slot] - 1;
     encoderHashTable[slot] = ip + 1;
 
-    if (ref < 0 || ip - ref > 0xffff || readU32LE(src, ref) !== seq) {
-      ip++;
+    if (ref < 0 || ip - ref > 0xffff || words.getUint32(ref, true) !== seq) {
+      ip += misses++ >> LZ4_SKIP_SHIFT;
       continue;
     }
 
@@ -75,7 +109,7 @@ export function lz4EncodeBlock(src: Uint8Array): Uint8Array {
     const matchCode = matchLen - LZ4_MIN_MATCH;
     out[op++] = ((litLen >= 15 ? 15 : litLen) << 4) | (matchCode >= 15 ? 15 : matchCode);
     if (litLen >= 15) op = writeLengthExtension(out, op, litLen - 15);
-    out.set(src.subarray(anchor, ip), op);
+    copyRun(out, op, src, anchor, litLen);
     op += litLen;
     const offset = ip - ref;
     out[op++] = offset & 0xff;
@@ -84,6 +118,7 @@ export function lz4EncodeBlock(src: Uint8Array): Uint8Array {
 
     ip += matchLen;
     anchor = ip;
+    misses = 1 << LZ4_SKIP_SHIFT;
   }
 
   // Final sequence: literals only, covering everything after the last match.
@@ -134,7 +169,7 @@ export function lz4DecodeBlock(src: Uint8Array, outLength: number): Uint8Array {
     if (literals > 0) {
       if (literals > end - ip) fail('literal run exceeds input');
       if (literals > outLength - op) fail('output exceeds OriginalLength');
-      out.set(src.subarray(ip, ip + literals), op);
+      copyRun(out, op, src, ip, literals);
       ip += literals;
       op += literals;
     }
@@ -152,10 +187,8 @@ export function lz4DecodeBlock(src: Uint8Array, outLength: number): Uint8Array {
     matchLen += 4; // MINMATCH
     if (matchLen > outLength - op) fail('output exceeds OriginalLength');
 
-    // Byte-wise copy: matches may overlap their own output (offset < length).
-    for (let m = op - offset, k = 0; k < matchLen; k++) {
-      out[op++] = out[m++];
-    }
+    copyMatch(out, op, offset, matchLen);
+    op += matchLen;
   }
 
   if (op !== outLength) {

@@ -1,6 +1,6 @@
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 import { WaitOptions } from '../../options/stream-options.js';
-import { onAbort } from './abort.js';
+import { onAbort, throwIfAborted } from './abort.js';
 import { startTimer } from './timer.js';
 
 interface Reader<T> {
@@ -10,7 +10,8 @@ interface Reader<T> {
 
 /** Items between the socket, which must not wait, and whoever reads them. */
 export class AsyncQueue<T> {
-  private readonly _items: T[] = [];
+  private _items: (T | undefined)[] = [];
+  private _head: number = 0; // items before it are taken: shift() moves all that are left when there are many
   private readonly _readers: Reader<T>[] = [];
   private _ended: NalixStatus | null = null;
 
@@ -25,10 +26,27 @@ export class AsyncQueue<T> {
       reader.resolve(item);
       return;
     }
-    if (this._items.length >= this._capacity) {
-      this._items.shift();
+    if (this.size >= this._capacity) {
+      this.take();
     }
     this._items.push(item);
+  }
+
+  private get size(): number {
+    return this._items.length - this._head;
+  }
+
+  private take(): T | undefined {
+    if (this.size === 0) {
+      return undefined;
+    }
+    const item = this._items[this._head];
+    this._items[this._head++] = undefined;
+    if (this._head >= 32 && this._head * 2 >= this._items.length) {
+      this._items = this._items.slice(this._head);
+      this._head = 0;
+    }
+    return item;
   }
 
   /** Nothing more will come. What is waiting can still be read. */
@@ -41,16 +59,17 @@ export class AsyncQueue<T> {
 
   /** An item that has already arrived. Throws once the queue has ended and is empty. */
   public tryRead(): T | undefined {
-    if (this._items.length === 0 && this._ended) {
+    if (this.size === 0 && this._ended) {
       throw this._ended;
     }
-    return this._items.shift();
+    return this.take();
   }
 
   public read(options?: WaitOptions): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      if (this._items.length > 0) {
-        resolve(this._items.shift()!);
+      throwIfAborted(options?.signal); // also when an item is there: it stays for the next reader
+      if (this.size > 0) {
+        resolve(this.take()!);
         return;
       }
       if (this._ended) {

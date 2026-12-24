@@ -26,10 +26,17 @@ import {
 } from './internal/session-event-dispatcher.js';
 import { SessionState } from './session-state.js';
 
+export interface ConnectOptions {
+  /** Gives up with CANCELLED and closes the socket, unless another caller waits for the same connection. */
+  signal?: AbortSignal;
+}
+
 export interface HandshakeOptions {
   serverPublicKey?: Uint8Array;
   allowTofu?: boolean;
   timeoutMs?: number;
+  /** Gives up with CANCELLED. The connection stays open, not authenticated. */
+  signal?: AbortSignal;
 }
 
 export interface HandshakeResult {
@@ -41,10 +48,15 @@ export interface HandshakeResult {
 
 export interface ResumeOptions {
   timeoutMs?: number;
+  /** Gives up with CANCELLED. */
+  signal?: AbortSignal;
 }
 
 export interface ConnectWithResumeOptions {
+  /** How long the server may take to answer the resume. */
   timeoutMs?: number;
+  /** Gives up with CANCELLED and closes the connection, unless another caller or auto-reconnect waits for it too. */
+  signal?: AbortSignal;
 }
 
 export interface ConnectWithResumeResult {
@@ -63,11 +75,11 @@ export interface ITransportConnection {
   readonly state: ConnectivityState;
   readonly isConnected: boolean;
 
-  connect(): Promise<void>;
+  connect(options?: ConnectOptions): Promise<void>;
   disconnect(): Promise<void>;
   close(): void;
-  reconnectForResumeFallback(): Promise<void>;
-  waitUntilReady(timeoutMs?: number): Promise<void>;
+  reconnectForResumeFallback(options?: ConnectOptions): Promise<void>;
+  waitUntilReady(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
 }
 
 /** Sending packets and awaiting correlated replies. */
@@ -161,14 +173,14 @@ export interface ITransportSession
   ): Promise<TResponse>;
   onJson<T = any>(opcode: number, callback: (data: T, packet: Packet) => void): Subscription;
 
-  ping(timeoutMs?: number): Promise<number>;
-  syncTime(timeoutMs?: number): Promise<TimeSyncResult>;
+  ping(timeoutMs?: number, signal?: AbortSignal): Promise<number>;
+  syncTime(timeoutMs?: number, signal?: AbortSignal): Promise<TimeSyncResult>;
 
   handshake(options?: HandshakeOptions): Promise<HandshakeResult>;
   resumeSession(options?: ResumeOptions): Promise<ProtocolReason>;
   connectWithResume(options?: ConnectWithResumeOptions): Promise<ConnectWithResumeResult>;
-  rekey(timeoutMs?: number): Promise<void>;
-  updateCipher(suite: CipherSuiteType, timeoutMs?: number): Promise<void>;
+  rekey(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+  updateCipher(suite: CipherSuiteType, timeoutMs?: number, signal?: AbortSignal): Promise<void>;
   disconnectGracefully(reason?: ProtocolReason): Promise<void>;
   sendControl(type: ControlType, reason?: ProtocolReason, sequenceId?: number): number;
 }

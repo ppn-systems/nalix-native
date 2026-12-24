@@ -55,6 +55,18 @@ export class FramePipeline {
     nextSeq32: () => number,
     encrypt?: boolean
   ): Packet {
+    return Packet.decode(FramePipeline.encodeOutbound(packet, config, state, nextSeq16, nextSeq32, encrypt));
+  }
+
+  /** As processOutbound(), but returns the bytes to put on the wire. */
+  public static encodeOutbound(
+    packet: Packet,
+    config: FramePipelineOptions,
+    state: FrameCipherState,
+    nextSeq16: () => number,
+    nextSeq32: () => number,
+    encrypt?: boolean
+  ): Uint8Array {
     const header = new PacketHeader(
       packet.header.opcode,
       packet.header.flags,
@@ -69,9 +81,9 @@ export class FramePipeline {
     // frames alike, e.g. PING/TIMESYNC/REKEY), except the handshake/resume frames that are
     // sent before the secure channel exists. An explicit `encrypt` option always wins.
     if (encrypt ?? (state.encryptionEnabled && !PLAINTEXT_BY_DESIGN_OPCODES.has(header.opcode))) {
-      FramePipeline.encryptOutbound(frame, config, state, nextSeq32);
+      return FramePipeline.encryptOutbound(frame, config, state, nextSeq32);
     }
-    return frame;
+    return frame.encode();
   }
 
   private static compressOutbound(frame: Packet, config: FramePipelineOptions): void {
@@ -91,19 +103,19 @@ export class FramePipeline {
     config: FramePipelineOptions,
     state: FrameCipherState,
     nextSeq32: () => number
-  ): void {
+  ): Uint8Array {
     if (!state.secret) {
       throw new NalixStatus(StatusCode.FAILED_PRECONDITION, 'Encryption requested but no session secret configured');
     }
     // AAD = EnvelopeHeader(12) || Nonce || FrameHeader(6). The frame header is encoded after the sequence id is
     // assigned and the ENCRYPTED flag is set, which is exactly what goes on the wire and what the host authenticates.
     frame.header.flags |= PacketFlags.ENCRYPTED;
-    frame.payload = FrameCipher.encrypt(
+    return FrameCipher.encryptFrame(
+      FramePipeline.encodeHeader(frame),
       frame.payload,
       state.secret,
       nextSeq32(),
-      state.algorithm ?? config.algorithm,
-      FramePipeline.encodeHeader(frame)
+      state.algorithm ?? config.algorithm
     );
   }
 

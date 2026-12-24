@@ -29,6 +29,7 @@ import { connectWithResume, resumeSession } from './extensions/resume-extensions
 import { StreamHost, StreamItems, collectStream, requestWithStreams, stream } from './extensions/stream-extensions.js';
 import { ping, syncTime } from './extensions/time-sync-extensions.js';
 import {
+  ConnectOptions,
   ConnectWithResumeOptions,
   ConnectWithResumeResult,
   HandshakeOptions,
@@ -38,6 +39,7 @@ import {
   ResumeOptions,
   TimeSyncResult,
 } from './i-transport-session.js';
+import { onAbort } from './internal/abort.js';
 import { InboundFrameHandler } from './internal/inbound-frame-handler.js';
 import { PacketRoutes } from './internal/packet-routes.js';
 import { PendingRequestManager } from './internal/pending-request-table.js';
@@ -77,9 +79,11 @@ export abstract class TransportSession implements ITransportSession {
   private readonly _negotiationChannel: INegotiationChannel;
   private readonly _inbound: InboundFrameHandler;
   private readonly _requests: RequestExecutor;
+  // Told when the connection ends, because there is work that waits for no answer.
+  private readonly _handshakes: Set<(status: NalixStatus) => void> = new Set();
   private _sequenceCounter: number = 0;
   private _negotiations: number = 0;
-  private _hasNegotiated: boolean = false;
+  private _requiresAuthentication: boolean = false;
 
   constructor(config: ChannelConfig, sessionState?: SessionState) {
     this.config = config;
@@ -99,7 +103,7 @@ export abstract class TransportSession implements ITransportSession {
           return session.isReady;
         },
         defaultTimeoutMs: config.requestTimeoutMs,
-        waitUntilReady: (timeoutMs) => this.waitUntilReady(timeoutMs),
+        waitUntilReady: (timeoutMs, signal) => this.waitUntilReady(timeoutMs, signal),
         nextSequenceId: () => this.nextSequenceId(),
         encodeFrame: (packet, encrypt) => this.encodeFrame(packet, encrypt),
         writeFrame: (bytes) => this.sendRawFrame(bytes),
@@ -113,9 +117,9 @@ export abstract class TransportSession implements ITransportSession {
       routes: this._routes,
       requestTimeoutMs: config.requestTimeoutMs,
       reportError: (error) => this._subscriptions.dispatchError(error),
-      waitUntilReady: async (timeoutMs) => {
+      waitUntilReady: async (timeoutMs, signal) => {
         if (!this.isReady) {
-          await this.waitUntilReady(timeoutMs);
+          await this.waitUntilReady(timeoutMs, signal);
         }
       },
       nextSequenceId: () => this.nextSequenceId(),
@@ -128,14 +132,14 @@ export abstract class TransportSession implements ITransportSession {
         return session.isConnected;
       },
       send: (packet, options) => this.write(packet, options?.encrypt),
-      request: (packet, options = {}) => this._requests.execute(packet, options, true),
+      request: (packet, options = {}) => this._requests.execute(packet, options, { negotiating: true }),
     };
   }
 
   // ---- Transport contract ------------------------------------------------------------------------------------------
 
   public abstract get isConnected(): boolean;
-  public abstract connect(): Promise<void>;
+  public abstract connect(options?: ConnectOptions): Promise<void>;
   public abstract disconnect(): Promise<void>;
   public abstract close(): void;
 
@@ -163,18 +167,18 @@ export abstract class TransportSession implements ITransportSession {
    * The default closes and reopens; transports override it to swap the socket without the side effects of an
    * intentional disconnect.
    */
-  public async reconnectForResumeFallback(): Promise<void> {
+  public async reconnectForResumeFallback(options?: ConnectOptions): Promise<void> {
     if (this.isConnected) {
       await this.disconnect();
     }
-    await this.connect();
+    await this.connect(options);
   }
 
   /**
    * Resolves once the session can be used. A transport with auto-reconnect waits for a running recovery here; the
    * default only reports whether the session is connected.
    */
-  public async waitUntilReady(_timeoutMs?: number): Promise<void> {
+  public async waitUntilReady(_timeoutMs?: number, _signal?: AbortSignal): Promise<void> {
     this.requireReady();
   }
 
@@ -190,7 +194,7 @@ export abstract class TransportSession implements ITransportSession {
     if (!this.isReady) {
       throw new NalixStatus(
         StatusCode.UNAVAILABLE,
-        this.isConnected ? 'Session is not authenticated again yet' : 'Session is not connected'
+        this.isConnected ? 'Session is not authenticated yet' : 'Session is not connected'
       );
     }
   }
@@ -223,7 +227,11 @@ export abstract class TransportSession implements ITransportSession {
    * leaves none.
    */
   protected get isSecureSession(): boolean {
-    return this._hasNegotiated || this.isEncrypted || this.hasResumeState;
+    return this._requiresAuthentication || this.isEncrypted || this.hasResumeState;
+  }
+
+  protected requireAuthentication(): void {
+    this._requiresAuthentication = true;
   }
 
   protected setState(newState: ConnectivityState): void {
@@ -235,14 +243,19 @@ export abstract class TransportSession implements ITransportSession {
 
   /** Fails every request, stream, channel and waitFor() of a connection that ended. */
   protected failInFlight(status: NalixStatus): void {
-    this._pendingRequests.drain(status);
+    this.failExchanges(status);
     this._routes.failAll(status);
   }
 
   /** Fails what waits for an answer on a connection that is being replaced. Channels and waitFor() go on. */
   protected failRequests(status: NalixStatus): void {
-    this._pendingRequests.drain(status);
+    this.failExchanges(status);
     this._routes.failRequests(status);
+  }
+
+  private failExchanges(status: NalixStatus): void {
+    this._pendingRequests.drain(status);
+    this._handshakes.forEach((fail) => fail(status));
   }
 
   /** Fails the requests that are waiting to retry. */
@@ -454,14 +467,7 @@ export abstract class TransportSession implements ITransportSession {
   }
 
   private async requestMessage<T>(packet: Packet, reply: PacketType<T>, options: RequestOptions): Promise<T> {
-    const sequenceId = packet.sequenceId || this.nextSequenceId();
-    const { opcode, flags, priority, payload } = packet;
-    const matches = options.predicate ?? ((p: Packet) => p.sequenceId === sequenceId);
-    const answer = await this._requests.execute(Packet.create(opcode, payload, { flags, priority, sequenceId }), {
-      ...options,
-      predicate: (p) => p.opcode === reply.OPCODE && matches(p),
-    });
-    return readPacket(reply, answer);
+    return readPacket(reply, await this._requests.execute(packet, options, { replyOpcode: reply.OPCODE }));
   }
 
   /**
@@ -525,14 +531,14 @@ export abstract class TransportSession implements ITransportSession {
 
   /** Runs the outbound pipeline and returns the bytes to put on the wire. */
   private encodeFrame(packet: Packet, encrypt?: boolean): Uint8Array {
-    const bytes = FramePipeline.processOutbound(
+    const bytes = FramePipeline.encodeOutbound(
       packet,
       this.config,
       this._sessionState,
       () => this.nextSequenceId(),
       () => this.nextSeq32(),
       encrypt
-    ).encode();
+    );
     if (bytes.length > this.config.maxMessageSize) {
       throw new NalixStatus(
         StatusCode.RESOURCE_EXHAUSTED,
@@ -545,18 +551,19 @@ export abstract class TransportSession implements ITransportSession {
   // ---- Protocol exchanges ------------------------------------------------------------------------------------------
 
   /** Measures the network round trip in milliseconds. */
-  public ping(timeoutMs: number = 3000): Promise<number> {
-    return ping(this, timeoutMs);
+  public ping(timeoutMs: number = 3000, signal?: AbortSignal): Promise<number> {
+    return ping(this, timeoutMs, signal);
   }
 
   /** Measures round trip and server clock offset in milliseconds. */
-  public syncTime(timeoutMs: number = 5000): Promise<TimeSyncResult> {
-    return syncTime(this, timeoutMs);
+  public syncTime(timeoutMs: number = 5000, signal?: AbortSignal): Promise<TimeSyncResult> {
+    return syncTime(this, timeoutMs, signal);
   }
 
   /** Runs the authenticated X25519 handshake and enables encryption. See ClientHandshake. */
   public async handshake(options?: HandshakeOptions): Promise<HandshakeResult> {
-    const result = await this.negotiate(() => performHandshake(this._negotiationChannel, options));
+    const run = (signal: AbortSignal) => performHandshake(this._negotiationChannel, { ...options, signal });
+    const result = await this.negotiate(() => this.whileConnected(options?.signal, run));
     this.notifyReady();
     return result;
   }
@@ -576,13 +583,13 @@ export abstract class TransportSession implements ITransportSession {
   }
 
   /** Rotates the session key. See rekey() in key-rotation-extensions for the ordering guarantees. */
-  public rekey(timeoutMs: number = 5000): Promise<void> {
-    return rekey(this, timeoutMs);
+  public rekey(timeoutMs: number = 5000, signal?: AbortSignal): Promise<void> {
+    return rekey(this, timeoutMs, signal);
   }
 
   /** Switches to another authenticated cipher suite (ChaCha20-Poly1305 or Salsa20-Poly1305). */
-  public updateCipher(suite: CipherSuiteType, timeoutMs: number = 5000): Promise<void> {
-    return updateCipher(this, suite, timeoutMs);
+  public updateCipher(suite: CipherSuiteType, timeoutMs: number = 5000, signal?: AbortSignal): Promise<void> {
+    return updateCipher(this, suite, timeoutMs, signal);
   }
 
   /** Sends a DISCONNECT control frame if the session is connected, then disconnects. This stops auto-reconnect too. */
@@ -602,8 +609,34 @@ export abstract class TransportSession implements ITransportSession {
     this._subscriptions.dispatchReady();
   }
 
+  /**
+   * Runs `work` with a signal that is aborted when `signal` is or when the connection ends, whose reason is then the
+   * failure. A proof of work would go on without this, and the rest of a handshake has no place on the next connection.
+   */
+  private async whileConnected<T>(
+    signal: AbortSignal | undefined,
+    work: (signal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    const stop = new AbortController();
+    const stopListening = onAbort(signal, () => stop.abort());
+    let lost: NalixStatus | null = null;
+    const fail = (status: NalixStatus) => {
+      lost = status;
+      stop.abort();
+    };
+    this._handshakes.add(fail);
+    try {
+      return await work(stop.signal);
+    } catch (err) {
+      throw lost ?? err;
+    } finally {
+      this._handshakes.delete(fail);
+      stopListening();
+    }
+  }
+
   private async negotiate<T>(exchange: () => Promise<T>): Promise<T> {
-    this._hasNegotiated = true;
+    this.requireAuthentication();
     this._negotiations++;
     try {
       return await exchange();

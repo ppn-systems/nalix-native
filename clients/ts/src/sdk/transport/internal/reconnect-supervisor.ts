@@ -1,4 +1,5 @@
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
+import { onAbort } from './abort.js';
 import { startTimer } from './timer.js';
 
 export interface ReconnectBackoffOptions {
@@ -80,6 +81,11 @@ export class ReconnectSupervisor {
     this.clearTimer();
   }
 
+  /** Lets the waiters go: nobody works on the connection any more, and they find out what became of it. */
+  public release(): void {
+    this.settle(null);
+  }
+
   /** Stops reconnecting. Waiters are rejected with CANCELLED. */
   public cancel(): void {
     this.clearTimer();
@@ -120,13 +126,15 @@ export class ReconnectSupervisor {
   }
 
   /**
-   * Resolves when the ongoing recovery succeeds; rejects when it is cancelled, gives up or `timeoutMs` (0: no limit)
-   * passes.
+   * Resolves when the ongoing recovery, or the application's own connectWithResume(), succeeds. Rejects when it is
+   * cancelled or gives up, when `timeoutMs` (0: no limit) passes, and when `signal` is aborted.
    */
-  public whenRecovered(timeoutMs?: number): Promise<void> {
+  public whenRecovered(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
+      let stopListening: () => void = () => {};
       const done = (finish: () => void) => {
         stopTimer();
+        stopListening();
         this._waiters.delete(waiter);
         finish();
       };
@@ -135,9 +143,10 @@ export class ReconnectSupervisor {
         reject: (status) => done(() => reject(status)),
       };
       const stopTimer = startTimer(timeoutMs || Number.POSITIVE_INFINITY, () =>
-        waiter.reject(new NalixStatus(StatusCode.UNAVAILABLE, `Not reconnected within ${timeoutMs}ms`))
+        waiter.reject(new NalixStatus(StatusCode.UNAVAILABLE, `The session was not ready within ${timeoutMs}ms`))
       );
       this._waiters.add(waiter);
+      stopListening = onAbort(signal, waiter.reject);
     });
   }
 

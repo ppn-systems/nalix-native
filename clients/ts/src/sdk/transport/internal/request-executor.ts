@@ -10,10 +10,18 @@ export interface RequestTransport {
   /** Whether application packets can be sent now. */
   readonly isReady: boolean;
   readonly defaultTimeoutMs: number;
-  waitUntilReady(timeoutMs: number): Promise<void>;
+  waitUntilReady(timeoutMs: number, signal?: AbortSignal): Promise<void>;
   nextSequenceId(): number;
   encodeFrame(packet: Packet, encrypt?: boolean): Uint8Array;
   writeFrame(bytes: Uint8Array): void;
+}
+
+/** What the session knows about a request that its caller did not say. */
+export interface RequestKind {
+  /** Part of a handshake or resume: it does not wait until the session is ready. */
+  readonly negotiating?: boolean;
+  /** Only a packet with this opcode is a reply. */
+  readonly replyOpcode?: number;
 }
 
 /**
@@ -35,8 +43,8 @@ export class RequestExecutor {
     }
   }
 
-  /** Runs a request. Those of a handshake or resume are `negotiating`: they do not wait until the session is ready. */
-  public async execute(packet: Packet, options: RequestOptions, negotiating: boolean = false): Promise<Packet> {
+  /** Runs a request. */
+  public async execute(packet: Packet, options: RequestOptions, how: RequestKind = {}): Promise<Packet> {
     const budget = new RequestBudget(options, this._transport.defaultTimeoutMs);
 
     const { signal } = options;
@@ -53,15 +61,16 @@ export class RequestExecutor {
     let failure = new NalixStatus(StatusCode.DEADLINE_EXCEEDED, `Request opcode 0x${h.opcode.toString(16)} ran out of time`);
     for (let attempt = 1; ; attempt++) {
       let timeoutMs = budget.attemptTimeoutMs();
-      if (timeoutMs !== null && !negotiating && !this._transport.isReady) {
-        await abortable(this._transport.waitUntilReady(timeoutMs), signal);
+      if (timeoutMs !== null && !how.negotiating && !this._transport.isReady) {
+        await abortable(this._transport.waitUntilReady(timeoutMs, signal), signal); // an override may ignore the signal
         timeoutMs = budget.attemptTimeoutMs();
       }
       if (timeoutMs === null) {
         throw failure;
       }
+      throwIfAborted(signal); // while it waited
       try {
-        return await this.attempt(request, timeoutMs, options);
+        return await this.attempt(request, timeoutMs, options, how.replyOpcode);
       } catch (err) {
         if (attempt >= budget.totalAttempts || !budget.canRetry(err)) {
           throw err;
@@ -93,10 +102,15 @@ export class RequestExecutor {
   }
 
   /** Everything up to the returned promise runs synchronously, so frames leave in the order requests are made. */
-  private attempt(request: Packet, timeoutMs: number, options: RequestOptions): Promise<Packet> {
+  private attempt(
+    request: Packet,
+    timeoutMs: number,
+    options: RequestOptions,
+    replyOpcode: number | undefined
+  ): Promise<Packet> {
     const { sequenceId, opcode } = request.header;
     const bytes = this._transport.encodeFrame(request, options.encrypt);
-    const reply = this._pending.register(sequenceId, opcode, timeoutMs, options.predicate, options.signal);
+    const reply = this._pending.register(sequenceId, opcode, timeoutMs, options.predicate, options.signal, replyOpcode);
 
     try {
       this._transport.writeFrame(bytes);

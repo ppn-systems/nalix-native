@@ -63,8 +63,26 @@ for await (const chat of chats) console.log(chat.text);       // or chats.tryRec
 const next = await client.waitFor(ChatMessage, (chat) => chat.sender === 'ana', { timeoutMs: 30000 });
 ```
 
-Everything that waits takes an `AbortSignal` as `signal`. An opcode works in place of a class for `stream`, `channel`
-and `waitFor`; they then give raw packets.
+An opcode works in place of a class for `stream`, `channel` and `waitFor`; they then give raw packets.
+
+### Giving up
+
+Everything that waits takes an `AbortSignal`: as the option `signal`, or as the last argument where a call has no
+options (`ping`, `syncTime`, `waitUntilReady`, `rekey`, `updateCipher`). It then rejects with `CANCELLED`:
+
+```typescript
+const page = new AbortController();
+const client = await NalixClient.connect(url, { signal: page.signal });
+const reply = await client.request(login, LoginReply, { signal: page.signal });
+const rttMs = await client.ping(3000, page.signal);
+
+page.abort(); // the user went elsewhere
+```
+
+Aborting `connect` or `connectWithResume` closes the socket and does not start auto-reconnect. One that is running
+already goes on, and so does a connection that somebody else waits for. Once `onReady` runs, an abort comes too late and
+changes nothing. An aborted request may still be processed by the server. `disconnect` takes no signal: it waits two
+seconds at most, and the session is over as soon as it is called.
 
 ### Coming from the C# SDK
 
@@ -76,6 +94,23 @@ and `waitFor`; they then give raw packets.
 | `SubscribeChannel`, `AwaitPacketAsync` | `channel`, `waitFor` |
 | `On<T>`, `OnOnce` | `on`, `once` |
 | `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | `onStateChange`, `onDisconnected`, `onReady`, `onError` |
+
+## Speed
+
+Roughly, on one core of a small cloud server, for encrypting or decrypting one packet:
+
+| Payload | Node.js, ChaCha20 | Browser, or Salsa20 |
+| ---: | ---: | ---: |
+| 64 B | 10 µs | 10-15 µs |
+| 1 KB | 10-20 µs | 20 µs |
+| 60 KB | 50 µs | 450 µs |
+
+Node.js brings ChaCha20-Poly1305, browsers do not, so there it is computed in JavaScript. Payloads from
+`compressionThreshold` (512 bytes) on are compressed first, at about 150 to 300 bytes per µs. Turn that off with
+`compressionEnabled: false` when you send images or other data that is compressed already.
+
+Under attack a host may ask for a proof of work before the handshake. It is computed in slices of 8 ms, so the page
+stays responsive, and at full speed in a hidden tab. It counts towards the timeout of the handshake.
 
 ## JSON
 
@@ -181,6 +216,8 @@ console.log(`Session resumed: ${resumed}`);
 
 If the host rejects the resume (for example `SESSION_EXPIRED`), it ends that connection; `connectWithResume()`
 then opens a fresh connection and runs a full handshake, and `reason` says why the resume failed.
+Calling it while another call or auto-reconnect does the same is fine: they share one connection and one result. On a
+connection that is authenticated already it does nothing.
 
 To resume from a new session object (for example after the page created its client anew), pass the old
 `SessionState` to the constructor. It carries the key, the token and the envelope sequence counters:
@@ -201,8 +238,9 @@ whose `details.closeCode` / `details.closeReason` carry it (`1001` maps to `UNAV
 (`CLOSE_HANDSHAKE_TIMEOUT_MS`, the bound the host uses), so a `DISCONNECT` control frame written just before
 reaches the host. The state is `SHUTDOWN` immediately; `close()` does the same without waiting.
 
-Hosts close connections that do not authenticate within their handshake timeout, so run `handshake()` (or
-`connectWithResume()`) right after `connect()`. `NalixClient.connect(url)` does this for you.
+Hosts close connections that do not authenticate within their handshake timeout. `NalixClient.connect(url)` and
+`connectWithResume()` connect and authenticate in one go. After `connect()` alone, run `handshake()` at once: until it
+is done, packets go out unencrypted.
 
 ## Reconnecting, keep-alive and server trust
 
@@ -218,18 +256,18 @@ const client = new NalixClient({
 // The server knows nothing about the old session after a full handshake: log in again before the client is "ready".
 client.onReauthenticate = () => login(client);
 
-await client.connect();
 await client.connectWithResume();
 await client.waitUntilReady(10000); // returns at once, or when a running reconnect has finished
 ```
 
 A session that was authenticated is authenticated again on every reconnect, by a resume or a full handshake. The state
 `READY` only says that the connection is open; `onReady` runs when it is authenticated. Until then requests and streams
-wait, and `send` throws `UNAVAILABLE`.
+wait, and `send` throws `UNAVAILABLE`. The same holds while your own `connectWithResume()` runs.
 
 Reconnecting starts after `reconnectIntervalMs` (500), doubles the wait up to `maxReconnectDelayMs` (30000), and runs at
-once when the browser is online again. It goes on until `disconnect()`; with `maxReconnectAttempts` set it gives up after
-as many, which `onError` reports. When `NalixClient.connect(...)` itself rejects, nothing is left running.
+once when the browser is online again. It goes on until `disconnect()`; with `maxReconnectAttempts` set it gives up
+after as many, which `onError` reports. When the server cannot be reached at first, `connectWithResume()` rejects, and
+reconnecting goes on in the background. When `NalixClient.connect(...)` rejects, nothing is left running.
 
 Hosts set up with a WebSocket subprotocol also accept clients that request none, so `subprotocol` can be left out.
 Browsers refuse a host that does not answer the one they requested.

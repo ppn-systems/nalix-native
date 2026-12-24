@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { x25519 } from '@noble/curves/ed25519.js';
-import { getAeadSuite } from '../src/codec/security/aead/aead-suite.js';
+import { getAeadSuite, portableChacha20Poly1305 } from '../src/codec/security/aead/aead-suite.js';
 import { HandshakeX25519 } from '../src/codec/security/handshake-x25519.js';
 import { solvePowChallenge } from '../src/codec/security/proof-of-work-solver.js';
 import { computeResumeProof, computeResumeResponseProof } from '../src/codec/security/session-resume-proof.js';
 import { FrameCipher } from '../src/codec/transforms/frame-cipher.js';
 import { FrameCompression } from '../src/codec/transforms/frame-compression.js';
-import { NalixStatus } from '../src/index.js';
+import { CipherSuiteType, NalixStatus } from '../src/index.js';
 
 const HEADER = 6;
 const ENVELOPE_HEADER = 12;
@@ -65,6 +65,7 @@ test('vectors: LZ4 frames mean the same as in Nalix', () => {
 test('vectors: encrypted frames are those of Nalix', () => {
   const lines = vectors('cipher.txt');
   assert.ok(lines.length > 250);
+  let portable = 0;
   for (const line of lines) {
     if (line[0] === 'good') {
       const [key, plain, frame] = [hex(line[1]!), hex(line[4]!), hex(line[5]!)];
@@ -77,12 +78,21 @@ test('vectors: encrypted frames are those of Nalix', () => {
       const start = HEADER + ENVELOPE_HEADER;
       const end = start + suite.nonceSize;
       const aad = Buffer.concat([frame.subarray(HEADER, end), frame.subarray(0, HEADER)]);
-      assert.ok(same(suite.seal(key, frame.subarray(start, end), aad, plain.subarray(HEADER)), frame.subarray(end)));
+      const nonce = frame.subarray(start, end);
+      assert.ok(same(suite.seal(key, nonce, aad, plain.subarray(HEADER)), frame.subarray(end)));
+
+      // Browsers use the portable cipher, which Node.js replaces with its own.
+      if (suite.type === CipherSuiteType.Chacha20Poly1305) {
+        portable++;
+        assert.ok(same(portableChacha20Poly1305.seal(key, nonce, aad, plain.subarray(HEADER)), frame.subarray(end)));
+        assert.ok(same(portableChacha20Poly1305.open(key, nonce, aad, frame.subarray(end)), plain.subarray(HEADER)));
+      }
     } else {
       const [key, frame] = [hex(line[1]!), hex(line[2]!)];
       expectResult(attempt(() => FrameCipher.decrypt(frame.subarray(HEADER), key, frame.subarray(0, HEADER)).plaintext), line[3]!, line[2]!);
     }
   }
+  assert.ok(portable > 10);
 });
 
 test('vectors: keys and proofs are those of Nalix', async () => {

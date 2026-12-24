@@ -1,6 +1,6 @@
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
 
-function cancelled(): NalixStatus {
+export function cancelled(): NalixStatus {
   return new NalixStatus(StatusCode.CANCELLED, 'The operation was aborted');
 }
 

@@ -219,11 +219,11 @@ test('the time a reader takes does not count as inactivity', async () => {
 
 test('collectStream repeats a stream that stalled, and only that', async () => {
   const session = new WireSession();
-  const rows = session.collectStream(new Query(), Row, { timeoutMs: 20 });
+  const rows = session.collectStream(new Query(), Row, { timeoutMs: 50 });
   await tick();
   const first = session.lastSent().sequenceId;
   session.receive(item(Row, 1, false, first));
-  await new Promise((r) => setTimeout(r, 30));
+  while (session.sent.length < 2) await tick();
   const second = session.lastSent().sequenceId;
   assert.notEqual(second, first);
   session.receive(item(Row, 9, true, first)); // late: belongs to the abandoned attempt
