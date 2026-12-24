@@ -317,7 +317,6 @@ dependencies = [
  "lz4_flex",
  "polling",
  "poly1305",
- "ring",
  "rustls",
  "salsa20",
  "sha3",
