@@ -15,7 +15,7 @@ extern "C" {
 // *_request  Sends the packet and waits for the reply: read it with *_read, then call nalix_packet_free.
 // *_stream   Sends the packet, which many packets answer: read them with *_next, then call nalix_stream_close.
 // *_read     Reads a received packet. NALIX_INVALID_ARGUMENT when it is another one, NALIX_DATA_LOSS when it is
-//            malformed.
+//            malformed or longer than the packet.
 // *_next     Waits for the next packet of a stream and reads it.
 //
 // A packet that was read is released with its *_free, where there is one; after a failure it owns nothing.

@@ -15,8 +15,9 @@ namespace NxProto.Tests.Conformance;
 
 /// <summary>
 /// Compares generated code with Nalix itself, on every packet of the test contracts with random content. A program in each
-/// language decodes what Nalix wrote, prints every value and encodes it again; both have to match. It then reads damaged
-/// packets, where nothing may break and nothing may be refused that Nalix could have written.
+/// language decodes what Nalix wrote, prints every value and encodes it again; both have to match. It then reads packets
+/// with a byte too many, about which it has to agree with Nalix, and damaged ones, where nothing may break and nothing may
+/// be refused that Nalix could have written.
 /// Needs gcc, rustc and Node.js 22.18 or later.
 /// </summary>
 [SuppressMessage("Security", "CA5394", Justification = "Test data has to be repeatable, not secret.")]
@@ -53,7 +54,7 @@ public abstract class WireConformance : IDisposable
         _ = await Program.RunAsync([project, "--" + language, _directory], TextWriter.Null, errors).ConfigureAwait(false);
         Assert.Equal("", errors.ToString());
 
-        IReadOnlyList<PacketContract> contracts = await new ProjectContractReader().ReadAsync(project).ConfigureAwait(false);
+        IReadOnlyList<PacketContract> contracts = (await new ProjectContractReader().ReadAsync(project).ConfigureAwait(false)).Packets;
         return [.. PacketSchemaFactory.Create(contracts)
             .Select(schema => new PacketType(typeof(AllTypes).Assembly.GetType($"NxProto.Tests.Contracts.{schema.Name}", throwOnError: true)!, schema))];
     }
@@ -94,6 +95,11 @@ public abstract class WireConformance : IDisposable
                     Assert.Equal(expectedByNalix, withoutNull.Of(again, type.Schema.Fields));
                 });
 
+                byte[] longer = [.. data, 0];
+                string verdict = type.TryDeserialize(longer, out _) ? "ok" : "bad";
+                input.Add($"t {type.Schema.Name} {Convert.ToHexString(longer)}");
+                checks.Add(output => Assert.Equal(verdict, output.Dequeue()));
+
                 for (int j = 0; j < DamagedPerPacket; j++)
                 {
                     byte[] damaged = Damage(data, damage);
@@ -124,6 +130,16 @@ public abstract class WireConformance : IDisposable
             _ => (byte)(damaged[position] + 1)
         };
         return damaged;
+    }
+
+    /// <summary>Checks the types of generated Python code where mypy is installed.</summary>
+    private protected async Task CheckPythonTypesAsync()
+    {
+        string[] folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
+        if (Array.Exists(folders, folder => File.Exists(Path.Combine(folder, "mypy"))))
+        {
+            _ = await RunAsync("mypy", ["--strict", "--python-version", "3.10", "src/packets.py", "tests/test_packets.py"]).ConfigureAwait(false);
+        }
     }
 
     private protected async Task<string> RunAsync(string program, IReadOnlyList<string> arguments, string input = "")

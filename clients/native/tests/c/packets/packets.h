@@ -32,7 +32,8 @@ void byte_array_free(ByteArray* value);
 // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
 // *_size returns the number of bytes that *_encode needs, or 0 when a value is invalid.
 // *_decode overwrites the packet and returns the number of bytes read, or 0 when the data is incomplete
-// or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one.
+// or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one. Hosts
+// refuse data that goes on after the packet: compare the result with buf_size to do the same.
 size_t packet_header_encode(const PacketHeader* header, uint8_t* buf, size_t buf_size);
 size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf_size);
 
@@ -40,11 +41,15 @@ size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf
 #define COUNT_PACKET_OPCODE 0x7202U
 #define COUNT_PACKET_MIN_SIZE 11
 
-/** As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream. */
+/** As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int16 value + bool terminator + a zero + bool end of stream. The first four bytes of a packet with a value are the same as those of an int32, which is what the clients read without generated code. */
 typedef struct {
     PacketHeader header;
     /** The number asked for, or the number of this packet from 0. */
-    int32_t value;
+    int16_t value;
+    /** Whether this is not a number but only the end of a stream that has none. */
+    uint8_t is_terminator;
+    /** Always 0. */
+    uint8_t reserved;
     /** Set by the host on the last packet. */
     uint8_t is_end_of_stream;
 } CountPacket;
@@ -72,6 +77,23 @@ size_t echo_packet_encode(const EchoPacket* pkt, uint8_t* buf, size_t buf_size);
 size_t echo_packet_decode(EchoPacket* pkt, const uint8_t* buf, size_t buf_size);
 bool echo_packet_equals(const EchoPacket* a, const EchoPacket* b);
 void echo_packet_free(EchoPacket* pkt);
+
+/** Any of the packets that have an opcode: the member of the union that belongs to the opcode holds it. */
+typedef struct {
+    uint16_t opcode;
+    union {
+        CountPacket count_packet;
+        EchoPacket echo_packet;
+    } value;
+} AnyPacket;
+
+/**
+ * Reads the packet that fills the buffer, whichever it is. Returns false when it is incomplete, malformed or shorter than
+ * the buffer. When the opcode is that of no packet here, only the opcode is set.
+ */
+bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size);
+/** Releases what the packet owns, if anything, and resets it. */
+void any_packet_free(AnyPacket* any);
 
 #ifdef __cplusplus
 }

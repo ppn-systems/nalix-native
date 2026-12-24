@@ -43,5 +43,24 @@ public sealed class PacketSchemaTests
         Assert.Contains("several fields named 'A'", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, false, "Value")]
+    [InlineData(true, false, "IsEndOfStream")]
+    [InlineData(true, true, "IsTerminator", "IsEndOfStream")]
+    [InlineData(false, false, "IsTerminator")]
+    public void Streams_AreToldByTheNamesOfTheirFlags(bool endsStream, bool hasTerminator, params string[] flags)
+    {
+        PacketSchema schema = Create([.. flags.Select(f => new WireField(f, new WireType.Scalar(ScalarKind.Bool)))]);
+        Assert.Equal((endsStream, hasTerminator), (schema.EndsStream, schema.HasTerminator));
+        Assert.False(Create([.. flags.Select(f => new WireField(f, s_int32))]).EndsStream);
+    }
+
+    [Fact]
+    public void FreeOpcodes_AreUnused()
+    {
+        Assert.Equal(0xFFFF, PacketSchema.FindFreeOpcode([]));
+        Assert.Equal(0xFFFD, PacketSchema.FindFreeOpcode([new("A", 0xFFFF, []), new("B", 0xFFFE, []), new("C", 1, [])]));
+    }
+
     private static PacketSchema Create(params WireField[] fields) => new("Test", 0x1000, [WireField.Header, .. fields]);
 }

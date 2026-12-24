@@ -17,10 +17,10 @@ public sealed class AssemblyContractReader : IContractReader
     public bool CanRead(string path) => Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
+    public async Task<ContractSet> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
         string runtime = await DotnetCommand.FindRuntimeAsync(cancellationToken).ConfigureAwait(false);
-        return Read(path, runtime);
+        return new ContractSet(Read(path, runtime));
     }
 
     /// <summary>Reads the contracts of an assembly.</summary>

@@ -28,6 +28,7 @@ internal static class TypeScriptModuleTemplate
         {
             WritePacket(code, packet);
         }
+        WriteAnyPacket(code, PacketSchema.WithOpcode(packets));
         return code.ToString();
     }
 
@@ -157,16 +158,46 @@ internal static class TypeScriptModuleTemplate
                 return w.finish();
               }
 
+              /** Reads the packet in `raw`. Nothing may follow it there. */
               public static decode(raw: Uint8Array | ArrayBuffer): {{name}} {
                 const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-                return new {{name}}({
+                return r.end(new {{name}}({
             """);
         foreach (WireField field in packet.Fields)
         {
             _ = code.AppendLine($"      {TypeScriptTypeMapper.Property(field.Name)}: {TypeScriptTypeMapper.Read(field.Type)},");
         }
         _ = code.AppendLine("""
-                });
+                }));
+              }
+            }
+
+            """);
+    }
+
+    private static void WriteAnyPacket(CodeBuilder code, IReadOnlyList<PacketSchema> packets)
+    {
+        if (packets.Count == 0)
+        {
+            return;
+        }
+
+        _ = code.AppendLine($$"""
+            /** Any of the packets that have an opcode. */
+            export type AnyPacket =
+              | {{string.Join("\n  | ", packets.Select(p => p.Name))}};
+
+            /** Reads the packet in `raw`, whichever it is. Returns undefined when the opcode is that of no packet here. */
+            export function decodePacket(raw: Uint8Array | ArrayBuffer): AnyPacket | undefined {
+              const data = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+              switch (new WireReader(data).header().opcode) {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"    case {packet.Name}.OPCODE: return {packet.Name}.decode(data);");
+        }
+        _ = code.AppendLine("""
+                default: return undefined;
               }
             }
 

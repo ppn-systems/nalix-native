@@ -111,6 +111,19 @@ public sealed class SymbolContractReaderTests
         Assert.Equal(expected, Assert.Single(Source.Read(source, OptimizationLevel.Debug)).Opcode);
     }
 
+    [Theory]
+    [InlineData("[Packet] public class A : IPacketStaticOpcode { static ushort IPacketStaticOpcode.StaticOpCode => 0x1003; }")]
+    [InlineData("[Packet] public class A : IPacketStaticOpcode { static ushort IPacketStaticOpcode.StaticOpCode { get; } = 0x1003; }")]
+    [InlineData("[Packet] public class A : IPacketStaticOpcode { static ushort IPacketStaticOpcode.StaticOpCode => 0x1003; public static ushort StaticOpCode => 1; }")]
+    [InlineData("[Packet, PacketOpcode(7)] public class A : IPacketStaticOpcode { public static ushort StaticOpCode => 0x1003; }")]
+    [InlineData("public class B : IPacketStaticOpcode { public static ushort StaticOpCode => 0x1003; } [Packet] public class A : B { public const ushort OpCode = 1; }")]
+    [InlineData("public class B<T> : IPacketStaticOpcode { static ushort IPacketStaticOpcode.StaticOpCode { get; } = 0x1003; } [Packet] public class A : B<int>;")]
+    public void Opcode_IsWhatImplementsTheInterface(string source)
+    {
+        Assert.Equal(0x1003, Assert.Single(Source.Read(source)).Opcode);
+        Assert.Equal(0x1003, Assert.Single(Source.Read(source, OptimizationLevel.Debug)).Opcode);
+    }
+
     [Fact]
     public void Opcode_InAnAttribute_ComesFirst()
         => Assert.Equal(7, Assert.Single(Source.Read("[Packet, PacketOpcode(7)] public class A { public const ushort OpCode = 8; }")).Opcode);

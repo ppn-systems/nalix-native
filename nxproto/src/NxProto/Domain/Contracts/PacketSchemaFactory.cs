@@ -17,9 +17,10 @@ public static class PacketSchemaFactory
     {
         ArgumentNullException.ThrowIfNull(contracts);
 
+        PacketContract[] all = [.. contracts];
         List<string> problems = [];
         List<PacketSchema> schemas = [];
-        foreach (PacketContract contract in contracts)
+        foreach (PacketContract contract in all)
         {
             int known = problems.Count;
             List<WireField> fields = CreateFields(contract, problems);
@@ -29,6 +30,7 @@ public static class PacketSchemaFactory
             }
         }
 
+        problems.AddRange(FindSharedOpcodes(all));
         problems.AddRange(FindSharedNames(schemas));
         return problems.Count == 0 ? schemas : throw new InvalidContractException(problems);
     }
@@ -82,6 +84,11 @@ public static class PacketSchemaFactory
         WireType.Enumeration enumeration => enumeration.Name,
         _ => null
     };
+
+    // Without an opcode of their own, packets have one each.
+    private static IEnumerable<string> FindSharedOpcodes(PacketContract[] contracts)
+        => contracts.Where(c => c.Opcode != 0).GroupBy(c => c.Opcode).Where(g => g.Count() > 1)
+            .Select(g => $"{string.Join(" and ", g.Select(c => c.FullName))} share opcode 0x{g.Key:X4}");
 
     // All types of the generated code live in one place, whatever namespace they come from.
     private static IEnumerable<string> FindSharedNames(List<PacketSchema> schemas)

@@ -6,6 +6,7 @@ using NxProto.Domain;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 using NxProto.Infrastructure.Generators.C;
+using NxProto.Infrastructure.Generators.Python;
 using NxProto.Infrastructure.Generators.Rust;
 using NxProto.Infrastructure.Generators.TypeScript;
 using Xunit;
@@ -17,7 +18,8 @@ namespace NxProto.Tests.Infrastructure;
 /// </summary>
 public sealed class GeneratedNamesTests
 {
-    private readonly ICodecGenerator[] _generators = [new CCodecGenerator(), new RustCodecGenerator(), new TypeScriptCodecGenerator()];
+    private readonly ICodecGenerator[] _generators =
+        [new CCodecGenerator(), new RustCodecGenerator(), new TypeScriptCodecGenerator(), new PythonCodecGenerator()];
 
     [Fact]
     public void GeneratedCode_DoesNotRepeatTheNameOfTheProtocol() => Assert.All(this.Sources(), source =>
@@ -29,9 +31,10 @@ public sealed class GeneratedNamesTests
             Assert.Contains(name, source, StringComparison.Ordinal)));
 
     [Theory]
-    [InlineData("c", "PacketHeader", "NxReader", "Text", "TextArray", "Int32TextMap", "Int32TextEntry", "OptionalInt32", "Guid")]
-    [InlineData("rust", "PacketHeader", "PacketError", "String", "Vec", "Option", "Result", "Reader")]
-    [InlineData("ts", "PacketHeader", "WireReader", "Uint8Array", "Map", "Math", "DataView")]
+    [InlineData("c", "AnyPacket", "PacketHeader", "NxReader", "Text", "TextArray", "Int32TextMap", "Int32TextEntry", "OptionalInt32", "Guid")]
+    [InlineData("rust", "AnyPacket", "PacketHeader", "PacketError", "String", "Vec", "Option", "Result", "Reader")]
+    [InlineData("ts", "AnyPacket", "decodePacket", "Object", "PacketHeader", "WireReader", "Uint8Array", "Map", "Math", "DataView")]
+    [InlineData("python", "AnyPacket", "decode_packet", "PacketHeader", "None", "UUID", "ValueError", "Union", "_Reader", "int", "class")]
     public void TypesTheCodeNeedsItself_AreRefused(string generator, params string[] names) => Assert.All(names, name =>
     {
         PacketSchema user = Packets.Create("User", 1,
@@ -77,6 +80,7 @@ public sealed class GeneratedNamesTests
     [Theory]
     [InlineData("c")]
     [InlineData("rust")]
+    [InlineData("python")]
     public void MembersThatBecomeTheSame_AreRefused(string generator)
     {
         PacketSchema packet = Packets.Create("Sample", 1, ("UserId", Packets.Int32), ("User_Id", Packets.Int32));

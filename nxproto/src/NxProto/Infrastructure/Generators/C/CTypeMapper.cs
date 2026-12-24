@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 
 namespace NxProto.Infrastructure.Generators.C;
@@ -37,6 +38,9 @@ internal sealed record CTypeMapper(string Name, string Id)
 
     /// <summary>Whether values own heap memory after they were read.</summary>
     public static bool OwnsMemory(WireType type) => type is WireType.Prefixed || type.Parts.Any(OwnsMemory);
+
+    /// <summary>Whether a packet owns heap memory after it was read, and so has a function that releases it.</summary>
+    public static bool OwnsMemory(PacketSchema packet) => packet.Fields.Any(f => OwnsMemory(f.Type));
 
     /// <summary>
     /// Name of the function that releases a value that owns memory. Types that share a C type share the function.

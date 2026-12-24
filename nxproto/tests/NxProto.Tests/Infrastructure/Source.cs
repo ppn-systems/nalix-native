@@ -23,6 +23,7 @@ internal static class Source
 
         namespace Nalix.Abstractions.Networking.Packets
         {
+            public interface IPacketStaticOpcode { static abstract ushort StaticOpCode { get; } }
             public sealed class PacketAttribute : Attribute;
             public sealed class PacketOpcodeAttribute(ushort opcode) : Attribute { public ushort Opcode => opcode; }
         }

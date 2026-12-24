@@ -9,6 +9,6 @@ use super::packets::*;
 
 nalix::packet_messages! {
     EchoPacket,
-    ; stream:
+    ; stream_terminated:
     CountPacket,
 }

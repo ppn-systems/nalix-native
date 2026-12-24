@@ -138,6 +138,15 @@ class WireReader {
     this.view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   }
 
+  /** Returns what was read, if that was everything. */
+  public end<T>(packet: T): T {
+    const left = this.buffer.byteLength - this.offset;
+    if (left > 0) {
+      throw new RangeError(`Malformed packet: ${left} bytes follow it`);
+    }
+    return packet;
+  }
+
   public bool(): boolean { return this.uint8() !== 0; }
   public uint8(): number { return this.view.getUint8(this.claim(1)); }
   public int8(): number { return this.view.getInt8(this.claim(1)); }
@@ -208,7 +217,7 @@ class WireReader {
 }
 
 /**
- * As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream.
+ * As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int16 value + bool terminator + a zero + bool end of stream. The first four bytes of a packet with a value are the same as those of an int32, which is what the clients read without generated code.
  *
  * CountPacket: 11 bytes, opcode 0x7202.
  */
@@ -220,6 +229,10 @@ export class CountPacket {
   public header: PacketHeader;
   /** The number asked for, or the number of this packet from 0. */
   public value: number;
+  /** Whether this is not a number but only the end of a stream that has none. */
+  public isTerminator: boolean;
+  /** Always 0. */
+  public reserved: number;
   /** Set by the host on the last packet. */
   public isEndOfStream: boolean;
 
@@ -227,24 +240,31 @@ export class CountPacket {
   constructor(init: PacketInit<CountPacket> = {}) {
     this.header = init.header ?? new PacketHeader(CountPacket.OPCODE);
     this.value = init.value ?? 0;
+    this.isTerminator = init.isTerminator ?? false;
+    this.reserved = init.reserved ?? 0;
     this.isEndOfStream = init.isEndOfStream ?? false;
   }
 
   public encode(): Uint8Array {
     const w = new WireWriter(CountPacket.MIN_SIZE);
     w.header(this.header);
-    w.int32(this.value);
+    w.int16(this.value);
+    w.bool(this.isTerminator);
+    w.uint8(this.reserved);
     w.bool(this.isEndOfStream);
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): CountPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new CountPacket({
+    return r.end(new CountPacket({
       header: r.header(),
-      value: r.int32(),
+      value: r.int16(),
+      isTerminator: r.bool(),
+      reserved: r.uint8(),
       isEndOfStream: r.bool(),
-    });
+    }));
   }
 }
 
@@ -275,11 +295,27 @@ export class EchoPacket {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): EchoPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new EchoPacket({
+    return r.end(new EchoPacket({
       header: r.header(),
       data: r.binary(),
-    });
+    }));
+  }
+}
+
+/** Any of the packets that have an opcode. */
+export type AnyPacket =
+  | CountPacket
+  | EchoPacket;
+
+/** Reads the packet in `raw`, whichever it is. Returns undefined when the opcode is that of no packet here. */
+export function decodePacket(raw: Uint8Array | ArrayBuffer): AnyPacket | undefined {
+  const data = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  switch (new WireReader(data).header().opcode) {
+    case CountPacket.OPCODE: return CountPacket.decode(data);
+    case EchoPacket.OPCODE: return EchoPacket.decode(data);
+    default: return undefined;
   }
 }

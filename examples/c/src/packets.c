@@ -740,3 +740,57 @@ bool sensor_reading_equals(const SensorReading* a, const SensorReading* b)
     if (!nx_equal_uint16(a->battery_millivolts, b->battery_millivolts)) return false;
     return true;
 }
+
+bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size)
+{
+    if (!any) return false;
+    memset(any, 0, sizeof(*any));
+    PacketHeader header;
+    if (packet_header_decode(&header, buf, buf_size) == 0) return false;
+    any->opcode = header.opcode;
+    size_t size;
+    switch (header.opcode) {
+    case CHAT_MESSAGE_OPCODE:
+        size = chat_message_decode(&any->value.chat_message, buf, buf_size);
+        break;
+    case HISTORY_ITEM_OPCODE:
+        size = history_item_decode(&any->value.history_item, buf, buf_size);
+        break;
+    case HISTORY_QUERY_OPCODE:
+        size = history_query_decode(&any->value.history_query, buf, buf_size);
+        break;
+    case LOGIN_REPLY_OPCODE:
+        size = login_reply_decode(&any->value.login_reply, buf, buf_size);
+        break;
+    case LOGIN_REQUEST_OPCODE:
+        size = login_request_decode(&any->value.login_request, buf, buf_size);
+        break;
+    case SENSOR_READING_OPCODE:
+        size = sensor_reading_decode(&any->value.sensor_reading, buf, buf_size);
+        break;
+    default:
+        return true;
+    }
+    if (size == buf_size) return true;
+    any_packet_free(any);
+    return false;
+}
+
+void any_packet_free(AnyPacket* any)
+{
+    if (!any) return;
+    switch (any->opcode) {
+    case CHAT_MESSAGE_OPCODE:
+        chat_message_free(&any->value.chat_message);
+        break;
+    case HISTORY_ITEM_OPCODE:
+        history_item_free(&any->value.history_item);
+        break;
+    case LOGIN_REQUEST_OPCODE:
+        login_request_free(&any->value.login_request);
+        break;
+    default:
+        break;
+    }
+    memset(any, 0, sizeof(*any));
+}

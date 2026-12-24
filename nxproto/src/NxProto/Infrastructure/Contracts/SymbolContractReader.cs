@@ -40,7 +40,8 @@ internal static class SymbolContractReader
     /// <summary>Describes a type as contracts mention it.</summary>
     public static ContractType Describe(ITypeSymbol type) => Describe(type, []);
 
-    private static bool IsPacket(INamedTypeSymbol type) => type is { IsAbstract: false, IsGenericType: false, TypeKind: not TypeKind.Interface }
+    /// <summary>Whether a type is a packet that code can be generated for.</summary>
+    public static bool IsPacket(INamedTypeSymbol type) => type is { IsAbstract: false, IsGenericType: false, TypeKind: not TypeKind.Interface }
         && NalixAttributes.Find(type, NalixAttributes.Packet) is not null;
 
     /// <param name="type">The type to describe.</param>

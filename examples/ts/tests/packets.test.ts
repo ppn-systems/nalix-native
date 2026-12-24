@@ -19,6 +19,11 @@ test('ChatMessage round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.ChatMessage.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.ChatMessage.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
 });
 
 test('HistoryItem round trip', () => {
@@ -37,6 +42,11 @@ test('HistoryItem round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.HistoryItem.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.HistoryItem.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
 });
 
 test('HistoryQuery round trip', () => {
@@ -52,6 +62,11 @@ test('HistoryQuery round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.HistoryQuery.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.HistoryQuery.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
 });
 
 test('LoginReply round trip', () => {
@@ -67,6 +82,11 @@ test('LoginReply round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.LoginReply.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.LoginReply.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
 });
 
 test('LoginRequest round trip', () => {
@@ -82,6 +102,11 @@ test('LoginRequest round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.LoginRequest.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.LoginRequest.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
 });
 
 test('SensorReading round trip', () => {
@@ -98,4 +123,16 @@ test('SensorReading round trip', () => {
   for (let size = 0; size < encoded.byteLength; size++) {
     assert.throws(() => P.SensorReading.decode(encoded.subarray(0, size)), RangeError);
   }
+  const longer = new Uint8Array([...encoded, 0]);
+  assert.throws(() => P.SensorReading.decode(longer), RangeError);
+
+  assert.deepEqual(P.decodePacket(encoded), pkt);
+  assert.throws(() => P.decodePacket(longer), RangeError);
+});
+
+test('a packet with an unknown opcode is undefined', () => {
+  const header = new Uint8Array(P.PacketHeader.SIZE);
+  new P.PacketHeader(0xFFFF).encode(header);
+  assert.equal(P.decodePacket(header), undefined);
+  assert.throws(() => P.decodePacket(header.subarray(1)), RangeError);
 });

@@ -8,7 +8,8 @@ namespace NxProto.Application;
 /// </summary>
 /// <param name="PacketCount">Number of packets found.</param>
 /// <param name="Outputs">Files of each target, in the order the targets were given.</param>
-public sealed record GenerationReport(int PacketCount, IReadOnlyList<GeneratedOutput> Outputs);
+/// <param name="LeftOutProjects">Projects that the contracts refer to and whose packets were not asked for.</param>
+public sealed record GenerationReport(int PacketCount, IReadOnlyList<GeneratedOutput> Outputs, IReadOnlyList<string> LeftOutProjects);
 
 /// <summary>
 /// The files written for one target.

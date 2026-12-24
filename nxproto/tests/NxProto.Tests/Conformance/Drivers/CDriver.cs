@@ -65,9 +65,8 @@ internal static class CDriver
                 static void try_{{function}}(const uint8_t* data, size_t size)
                 {
                     {{packet.Name}} pkt;
-                    bool ok = {{function}}_decode(&pkt, data, size) != 0;
-                    printf(ok ? "ok\n" : "bad\n");
-                    {{(owns ? $"if (ok) {free}" : "")}}
+                    printf({{function}}_decode(&pkt, data, size) == size ? "ok\n" : "bad\n");
+                    {{free}}
                 }
 
                 """);

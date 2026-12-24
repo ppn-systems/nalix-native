@@ -25,18 +25,18 @@ internal static class RustClientTemplate
 
             nalix::packet_messages! {
             """);
-        foreach (PacketSchema packet in packets.Where(p => !p.EndsStream))
-        {
-            _ = code.AppendLine($"    {packet.Name},");
-        }
-        if (packets.Any(p => p.EndsStream))
-        {
-            _ = code.AppendLine("    ; stream:");
-            foreach (PacketSchema packet in packets.Where(p => p.EndsStream))
-            {
-                _ = code.AppendLine($"    {packet.Name},");
-            }
-        }
+        WriteSection(code, "", packets.Where(p => !p.EndsStream));
+        WriteSection(code, "    ; stream:", packets.Where(p => p.EndsStream && !p.HasTerminator));
+        WriteSection(code, "    ; stream_terminated:", packets.Where(p => p.HasTerminator));
         return code.AppendLine("}").ToString();
+    }
+
+    private static void WriteSection(CodeBuilder code, string title, IEnumerable<PacketSchema> packets)
+    {
+        string[] lines = [.. packets.Select(p => $"    {p.Name},")];
+        if (lines.Length > 0)
+        {
+            _ = code.AppendLine(string.Join('\n', title.Length > 0 ? lines.Prepend(title) : lines));
+        }
     }
 }

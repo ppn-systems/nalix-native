@@ -11,30 +11,38 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace NxProto.Infrastructure.Contracts;
 
 /// <summary>
-/// Finds the opcode of a packet class: in <c>[PacketOpcode]</c>, or else in a static member with a well-known name.
+/// Finds the opcode of a packet class: what it implements <c>IPacketStaticOpcode</c> with, which is what Nalix sends. A class
+/// without that interface has it in <c>[PacketOpcode]</c>, or else in a static member with a well-known name.
 /// </summary>
 internal static class OpcodeReader
 {
+    private const string Interface = "IPacketStaticOpcode";
+
     // The first one found counts.
     private static readonly string[] s_memberNames = ["StaticOpCode", "OpCode", "OpCodeValue", "OPCODE"];
 
     /// <summary>Returns the opcode, or 0 when the class declares none.</summary>
-    /// <exception cref="InvalidOperationException">Its value is only known when the program runs.</exception>
+    /// <exception cref="InvalidOperationException">It cannot be found, or its value is only known when the program runs.</exception>
     public static ushort Read(INamedTypeSymbol type, Compilation compilation)
     {
+        if (type.AllInterfaces.FirstOrDefault(i => i.Name == Interface) is { } contract)
+        {
+            return contract.GetMembers(s_memberNames[0]).Select(type.FindImplementationForInterfaceMember).FirstOrDefault() is { } implementation
+                ? ReadMember(implementation, compilation)
+                : throw new InvalidOperationException($"The opcode of '{type.ToDisplayString()}' cannot be found: it does not implement {Interface}.{s_memberNames[0]}.");
+        }
         if (ToOpcode(NalixAttributes.Find(type, NalixAttributes.PacketOpcode)?.ConstructorArguments.FirstOrDefault().Value) is { } opcode)
         {
             return opcode;
         }
 
         ISymbol? member = s_memberNames.SelectMany(name => type.GetMembers(name)).FirstOrDefault(m => m is IFieldSymbol or IPropertySymbol && m.IsStatic);
-        if (member is null)
-        {
-            return 0;
-        }
-        return ToOpcode(ReadConstant(member, compilation)) ?? throw new InvalidOperationException(
-            $"The opcode '{member.ToDisplayString()}' is not a constant between 0 and {ushort.MaxValue}.");
+        return member is null ? (ushort)0 : ReadMember(member, compilation);
     }
+
+    private static ushort ReadMember(ISymbol member, Compilation compilation)
+        => ToOpcode(ReadConstant(member.OriginalDefinition, compilation)) ?? throw new InvalidOperationException(
+            $"The opcode '{member.ToDisplayString()}' is not a constant between 0 and {ushort.MaxValue}.");
 
     private static ushort? ToOpcode(object? value)
         => value is byte or sbyte or ushort or short or uint or int or ulong or long
@@ -48,8 +56,12 @@ internal static class OpcodeReader
         IFieldSymbol { IsConst: true } field => field.ConstantValue,
         { DeclaringSyntaxReferences.IsEmpty: true } => ReadCompiled(member, compilation),
         _ => member.DeclaringSyntaxReferences.Select(r => FindValue(r.GetSyntax())).OfType<ExpressionSyntax>()
-            .Select(e => compilation.GetSemanticModel(e.SyntaxTree).GetConstantValue(e).Value).FirstOrDefault()
+            .Select(e => FindDeclaring(member, compilation).GetSemanticModel(e.SyntaxTree).GetConstantValue(e).Value).FirstOrDefault()
     };
+
+    // A base class can come from the source of another project.
+    private static Compilation FindDeclaring(ISymbol member, Compilation compilation)
+        => compilation.GetMetadataReference(member.ContainingAssembly) is CompilationReference project ? project.Compilation : compilation;
 
     private static ExpressionSyntax? FindValue(SyntaxNode declaration)
     {

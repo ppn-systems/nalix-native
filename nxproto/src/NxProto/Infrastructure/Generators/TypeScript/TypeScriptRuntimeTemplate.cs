@@ -268,6 +268,15 @@ internal static class TypeScriptRuntimeTemplate
             this.view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
           }
 
+          /** Returns what was read, if that was everything. */
+          public end<T>(packet: T): T {
+            const left = this.buffer.byteLength - this.offset;
+            if (left > 0) {
+              throw new RangeError(`Malformed packet: ${left} bytes follow it`);
+            }
+            return packet;
+          }
+
           public bool(): boolean { return this.uint8() !== 0; }
           public uint8(): number { return this.view.getUint8(this.claim(1)); }
           public int8(): number { return this.view.getInt8(this.claim(1)); }

@@ -32,7 +32,7 @@ internal static class CClientTemplate
             // *_request  Sends the packet and waits for the reply: read it with *_read, then call nalix_packet_free.
             // *_stream   Sends the packet, which many packets answer: read them with *_next, then call nalix_stream_close.
             // *_read     Reads a received packet. NALIX_INVALID_ARGUMENT when it is another one, NALIX_DATA_LOSS when it is
-            //            malformed.
+            //            malformed or longer than the packet.
             // *_next     Waits for the next packet of a stream and reads it.
             //
             // A packet that was read is released with its *_free, where there is one; after a failure it owns nothing.
@@ -110,6 +110,7 @@ internal static class CClientTemplate
                 free(frame.data);
                 return status;
             """;
+        string free = CTypeMapper.OwnsMemory(packet) ? $"        {function}_free(pkt);\n" : "";
         string payload = $"session, {opcode}, frame.data + PACKET_HEADER_SIZE, frame.size - PACKET_HEADER_SIZE";
 
         _ = code.AppendLine($$"""
@@ -147,7 +148,10 @@ internal static class CClientTemplate
                 NxFrame frame;
                 nalix_status_t status = nx_receive(received, {{CNaming.Macro(name)}}_OPCODE, &frame);
                 if (status != NALIX_OK) return status;
-                if ({{function}}_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+                if ({{function}}_decode(pkt, frame.data, frame.size) != frame.size) {
+            {{free}}        memset(pkt, 0, sizeof(*pkt));
+                    status = NALIX_DATA_LOSS;
+                }
                 free(frame.data);
                 return status;
             }

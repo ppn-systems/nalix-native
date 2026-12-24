@@ -8,6 +8,7 @@ using NxProto.Domain.Contracts;
 using NxProto.Domain.Schemas;
 using NxProto.Domain.Wire;
 using NxProto.Infrastructure.Generators.C;
+using NxProto.Infrastructure.Generators.Python;
 using NxProto.Infrastructure.Generators.Rust;
 using NxProto.Infrastructure.Generators.TypeScript;
 using NxProto.Tests.Infrastructure;
@@ -21,17 +22,22 @@ namespace NxProto.Tests.Conformance;
 /// </summary>
 public sealed partial class NameConformanceTests : WireConformance
 {
-    // Words of C, C++, Rust, TypeScript, and what generated code itself calls things.
+    // Words of C, C++, Rust, TypeScript, Python, and what generated code itself calls things.
     private const string Words = """
-        abstract alignas and any arguments as asm assert async at auto await become bigint bool boolean box break buf buffer
-        buffer_size bytes case catch char class concept const constexpr constructor continue count crate data debugger declare
-        decode default delete do double dyn else encode entries enum equals eval explicit export extends extern extern_c false
-        final finally float fn for free friend from function gen get goto header i if impl implements import in inline
-        instanceof int interface is key keyof length let long loop macro match message mod module move mut mutable namespace new
-        noexcept not null nullptr number object of offset operator or override package pkt priv private protected prototype pub
-        public r raw read readonly ref register require requires restrict return self set short signed size sizeof static
-        string struct super switch symbol template test this throw trait true try type typedef typeid typename typeof undefined
-        union unsafe unsigned unsized use using value values var virtual void volatile w where while with write xor yield
+        abstract alignas and and_eq any arguments as asm assert async at auto await become bigint bitand bitor bool
+        boolean box break buf buffer buffer_size bytes case catch char char16_t char32_t char8_t class co_await co_return
+        co_yield compl concept const const_cast consteval constexpr constinit constructor continue count crate data
+        debugger declare decode default delete do double dyn dynamic_cast else encode entries enum equals errno eval
+        explicit export extends extern extern_c false final finally float fn for free friend from function gen get goto
+        header i if impl implements import in inline instanceof int interface is key keyof length let linux long loop
+        macro match message mod module move mut mutable namespace new noexcept not not_eq null nullptr number object of
+        offset operator or or_eq override package pkt priv private protected prototype pub public r raw read readonly ref
+        register reinterpret_cast require requires restrict return self set short signed size sizeof static static_assert
+        static_cast string struct super switch symbol template test this thread_local throw trait true try type typedef
+        typeid typename typeof undefined union unix unsafe unsigned unsized use using value values var virtual void
+        volatile w wchar_t where while with write xor xor_eq yield
+        classmethod cls datetime dataclass def del dict elif except field global integer isinstance lambda len list max min
+        nonlocal none packet packets pass print property raise range str timedelta timezone tuple uuid
         """;
 
     [Fact]
@@ -41,6 +47,7 @@ public sealed partial class NameConformanceTests : WireConformance
         _ = await RunAsync("gcc", ["-std=c99", "-Wall", "-Wextra", "-Werror", "-Iinclude", "src/packets.c", "tests/packets_test.c", "-o", "tests/run"]);
         _ = await RunAsync(Path.Combine(Folder, "tests", "run"), []);
         _ = await RunAsync("gcc", ["-std=c99", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-I" + ClientHeaders, "-fsyntax-only", "src/packets_client.c"]);
+        _ = await RunAsync("gcc", ["-Wall", "-Wextra", "-Werror", "-include", "errno.h", "-Iinclude", "-fsyntax-only", "src/packets.c", "tests/packets_test.c"]);
         await File.WriteAllTextAsync(Path.Combine(Folder, "header.cpp"), "#include \"include/packets.h\"\n");
         _ = await RunAsync("g++", ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "header.cpp"]);
     }
@@ -61,6 +68,14 @@ public sealed partial class NameConformanceTests : WireConformance
         string test = Path.Combine(Folder, "tests", "packets.test.ts");
         await File.WriteAllTextAsync(test, (await File.ReadAllTextAsync(test)).Replace("packets.js", "packets.ts", StringComparison.Ordinal));
         _ = await RunAsync("node", ["--no-warnings", "--test", test]);
+    }
+
+    [Fact]
+    public async Task Python()
+    {
+        await this.GenerateAsync(new PythonCodecGenerator());
+        _ = await RunAsync("python3", ["-W", "error", "-m", "unittest", "tests/test_packets.py"]);
+        await this.CheckPythonTypesAsync();
     }
 
     private async Task GenerateAsync(ICodecGenerator generator)

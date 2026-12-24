@@ -19,8 +19,8 @@ internal static class RustNaming
     /// <summary>Types that the generated code uses itself.</summary>
     public static IReadOnlyList<string> Types { get; } =
     [
-        "DateTime", "DateTimeOffset", "Default", "Err", "Fn", "FnMut", "FnOnce", "From", "Guid", "GuidParseError", "Into", "Ok",
-        "Option", "PacketError", "PacketHeader", "Reader", "Result", "Self", "Some", "String", "Vec", "Writer"
+        "AnyPacket", "DateTime", "DateTimeOffset", "Default", "Err", "Fn", "FnMut", "FnOnce", "From", "Guid", "GuidParseError", "Into",
+        "Ok", "Option", "PacketError", "PacketHeader", "Reader", "Result", "Self", "Some", "String", "Vec", "Writer"
     ];
 
     /// <summary>Returns the name of a value of an enumeration.</summary>

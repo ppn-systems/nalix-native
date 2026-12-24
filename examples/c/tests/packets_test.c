@@ -16,7 +16,7 @@ static void test_chat_message(void)
     static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.text.length = 3; pkt.text.data = a1;
     pkt.sent_at = date_time_from_unix_ms(1700000000000 + 0x04);
 
-    static uint8_t buf[CHAT_MESSAGE_MIN_SIZE + 65536];
+    static uint8_t buf[CHAT_MESSAGE_MIN_SIZE + 65537];
     static uint8_t scratch[sizeof(buf)];
     size_t written = chat_message_encode(&pkt, buf, sizeof(buf));
     assert(written == chat_message_size(&pkt));
@@ -27,9 +27,16 @@ static void test_chat_message(void)
         assert(chat_message_encode(&pkt, scratch, n) == 0);
         assert(chat_message_decode(&parsed, buf, n) == 0);
     }
-    assert(chat_message_decode(&parsed, buf, written) == written);
+    assert(chat_message_decode(&parsed, buf, written + 1) == written);
     assert(chat_message_equals(&pkt, &parsed));
     chat_message_free(&parsed);
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == CHAT_MESSAGE_OPCODE);
+    assert(chat_message_equals(&pkt, &any.value.chat_message));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] ChatMessage\n");
 }
 
@@ -45,7 +52,7 @@ static void test_history_item(void)
     static uint8_t a4[] = { 'h', 0xC3, 0xA9 }; a3[0].length = 3; a3[0].data = a4;
     pkt.is_end_of_stream = 1;
 
-    static uint8_t buf[HISTORY_ITEM_MIN_SIZE + 65536];
+    static uint8_t buf[HISTORY_ITEM_MIN_SIZE + 65537];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_item_encode(&pkt, buf, sizeof(buf));
     assert(written == history_item_size(&pkt));
@@ -56,9 +63,16 @@ static void test_history_item(void)
         assert(history_item_encode(&pkt, scratch, n) == 0);
         assert(history_item_decode(&parsed, buf, n) == 0);
     }
-    assert(history_item_decode(&parsed, buf, written) == written);
+    assert(history_item_decode(&parsed, buf, written + 1) == written);
     assert(history_item_equals(&pkt, &parsed));
     history_item_free(&parsed);
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == HISTORY_ITEM_OPCODE);
+    assert(history_item_equals(&pkt, &any.value.history_item));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] HistoryItem\n");
 }
 
@@ -71,7 +85,7 @@ static void test_history_query(void)
     pkt.before.has_value = true;
     pkt.before.value = date_time_from_unix_ms(1700000000000 + 0x03);
 
-    static uint8_t buf[HISTORY_QUERY_MIN_SIZE + 65536];
+    static uint8_t buf[HISTORY_QUERY_MIN_SIZE + 65537];
     static uint8_t scratch[sizeof(buf)];
     size_t written = history_query_encode(&pkt, buf, sizeof(buf));
     assert(written == history_query_size(&pkt));
@@ -82,8 +96,15 @@ static void test_history_query(void)
         assert(history_query_encode(&pkt, scratch, n) == 0);
         assert(history_query_decode(&parsed, buf, n) == 0);
     }
-    assert(history_query_decode(&parsed, buf, written) == written);
+    assert(history_query_decode(&parsed, buf, written + 1) == written);
     assert(history_query_equals(&pkt, &parsed));
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == HISTORY_QUERY_OPCODE);
+    assert(history_query_equals(&pkt, &any.value.history_query));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] HistoryQuery\n");
 }
 
@@ -95,7 +116,7 @@ static void test_login_reply(void)
     pkt.status = LOGIN_STATUS_BANNED;
     assert(guid_parse("01234567-89ab-cdef-0123-456789ABCD03", &pkt.user_id));
 
-    static uint8_t buf[LOGIN_REPLY_MIN_SIZE + 0];
+    static uint8_t buf[LOGIN_REPLY_MIN_SIZE + 1];
     static uint8_t scratch[sizeof(buf)];
     size_t written = login_reply_encode(&pkt, buf, sizeof(buf));
     assert(written == login_reply_size(&pkt));
@@ -106,8 +127,15 @@ static void test_login_reply(void)
         assert(login_reply_encode(&pkt, scratch, n) == 0);
         assert(login_reply_decode(&parsed, buf, n) == 0);
     }
-    assert(login_reply_decode(&parsed, buf, written) == written);
+    assert(login_reply_decode(&parsed, buf, written + 1) == written);
     assert(login_reply_equals(&pkt, &parsed));
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == LOGIN_REPLY_OPCODE);
+    assert(login_reply_equals(&pkt, &any.value.login_reply));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] LoginReply\n");
 }
 
@@ -119,7 +147,7 @@ static void test_login_request(void)
     static uint8_t a0[] = { 'h', 0xC3, 0xA9 }; pkt.user.length = 3; pkt.user.data = a0;
     static uint8_t a1[] = { 'h', 0xC3, 0xA9 }; pkt.password.length = 3; pkt.password.data = a1;
 
-    static uint8_t buf[LOGIN_REQUEST_MIN_SIZE + 65536];
+    static uint8_t buf[LOGIN_REQUEST_MIN_SIZE + 65537];
     static uint8_t scratch[sizeof(buf)];
     size_t written = login_request_encode(&pkt, buf, sizeof(buf));
     assert(written == login_request_size(&pkt));
@@ -130,9 +158,16 @@ static void test_login_request(void)
         assert(login_request_encode(&pkt, scratch, n) == 0);
         assert(login_request_decode(&parsed, buf, n) == 0);
     }
-    assert(login_request_decode(&parsed, buf, written) == written);
+    assert(login_request_decode(&parsed, buf, written + 1) == written);
     assert(login_request_equals(&pkt, &parsed));
     login_request_free(&parsed);
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == LOGIN_REQUEST_OPCODE);
+    assert(login_request_equals(&pkt, &any.value.login_request));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] LoginRequest\n");
 }
 
@@ -145,7 +180,7 @@ static void test_sensor_reading(void)
     memset(&pkt.temperature, 0x03, sizeof(pkt.temperature));
     memset(&pkt.battery_millivolts, 0x04, sizeof(pkt.battery_millivolts));
 
-    static uint8_t buf[SENSOR_READING_MIN_SIZE + 0];
+    static uint8_t buf[SENSOR_READING_MIN_SIZE + 1];
     static uint8_t scratch[sizeof(buf)];
     size_t written = sensor_reading_encode(&pkt, buf, sizeof(buf));
     assert(written == sensor_reading_size(&pkt));
@@ -156,8 +191,15 @@ static void test_sensor_reading(void)
         assert(sensor_reading_encode(&pkt, scratch, n) == 0);
         assert(sensor_reading_decode(&parsed, buf, n) == 0);
     }
-    assert(sensor_reading_decode(&parsed, buf, written) == written);
+    assert(sensor_reading_decode(&parsed, buf, written + 1) == written);
     assert(sensor_reading_equals(&pkt, &parsed));
+
+    AnyPacket any;
+    assert(any_packet_decode(&any, buf, written) && any.opcode == SENSOR_READING_OPCODE);
+    assert(sensor_reading_equals(&pkt, &any.value.sensor_reading));
+    any_packet_free(&any);
+    assert(!any_packet_decode(&any, buf, written - 1));
+    assert(!any_packet_decode(&any, buf, written + 1));
     printf("  [PASS] SensorReading\n");
 }
 
@@ -169,6 +211,14 @@ int main(void)
     test_login_reply();
     test_login_request();
     test_sensor_reading();
+
+    AnyPacket any;
+    uint8_t buf[PACKET_HEADER_SIZE];
+    PacketHeader header = { 0xFFFFU, 0, 0, 0 };
+    assert(packet_header_encode(&header, buf, sizeof(buf)) == sizeof(buf));
+    assert(any_packet_decode(&any, buf, sizeof(buf)) && any.opcode == header.opcode);
+    any_packet_free(&any);
+
     printf("All tests passed.\n");
     return 0;
 }

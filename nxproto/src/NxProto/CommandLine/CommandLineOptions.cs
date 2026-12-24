@@ -8,7 +8,8 @@ namespace NxProto.CommandLine;
 /// <summary>
 /// What the command line asks for.
 /// </summary>
-/// <param name="ContractsPath">C# project or assembly to read contracts from.</param>
+/// <param name="Contracts">C# projects and assemblies to read contracts from.</param>
 /// <param name="Targets">Languages to generate and where to.</param>
+/// <param name="Check">Whether to compare existing files with the contracts instead of writing them.</param>
 /// <param name="Verbose">Whether to print details of failures.</param>
-public sealed record CommandLineOptions(string ContractsPath, IReadOnlyList<CodecTarget> Targets, bool Verbose);
+public sealed record CommandLineOptions(IReadOnlyList<string> Contracts, IReadOnlyList<CodecTarget> Targets, bool Check, bool Verbose);

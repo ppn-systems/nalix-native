@@ -138,6 +138,15 @@ class WireReader {
     this.view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   }
 
+  /** Returns what was read, if that was everything. */
+  public end<T>(packet: T): T {
+    const left = this.buffer.byteLength - this.offset;
+    if (left > 0) {
+      throw new RangeError(`Malformed packet: ${left} bytes follow it`);
+    }
+    return packet;
+  }
+
   public bool(): boolean { return this.uint8() !== 0; }
   public uint8(): number { return this.view.getUint8(this.claim(1)); }
   public int8(): number { return this.view.getInt8(this.claim(1)); }
@@ -313,14 +322,15 @@ export class ChatMessage {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): ChatMessage {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new ChatMessage({
+    return r.end(new ChatMessage({
       header: r.header(),
       sender: r.text(),
       text: r.text(),
       sentAt: readDateTime(r),
-    });
+    }));
   }
 }
 
@@ -367,16 +377,17 @@ export class HistoryItem {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): HistoryItem {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new HistoryItem({
+    return r.end(new HistoryItem({
       header: r.header(),
       sender: r.text(),
       text: r.text(),
       sentAt: readDateTime(r),
       tags: r.sequence(4, () => r.text()),
       isEndOfStream: r.bool(),
-    });
+    }));
   }
 }
 
@@ -411,13 +422,14 @@ export class HistoryQuery {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): HistoryQuery {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new HistoryQuery({
+    return r.end(new HistoryQuery({
       header: r.header(),
       limit: r.int32(),
       before: r.optional(() => readDateTime(r)),
-    });
+    }));
   }
 }
 
@@ -452,13 +464,14 @@ export class LoginReply {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): LoginReply {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new LoginReply({
+    return r.end(new LoginReply({
       header: r.header(),
       status: r.uint8() as LoginStatus,
       userId: readGuid(r),
-    });
+    }));
   }
 }
 
@@ -493,13 +506,14 @@ export class LoginRequest {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): LoginRequest {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new LoginRequest({
+    return r.end(new LoginRequest({
       header: r.header(),
       user: r.text(),
       password: r.text(),
-    });
+    }));
   }
 }
 
@@ -538,13 +552,37 @@ export class SensorReading {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): SensorReading {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new SensorReading({
+    return r.end(new SensorReading({
       header: r.header(),
       deviceId: r.uint32(),
       temperature: r.float32(),
       batteryMillivolts: r.uint16(),
-    });
+    }));
+  }
+}
+
+/** Any of the packets that have an opcode. */
+export type AnyPacket =
+  | ChatMessage
+  | HistoryItem
+  | HistoryQuery
+  | LoginReply
+  | LoginRequest
+  | SensorReading;
+
+/** Reads the packet in `raw`, whichever it is. Returns undefined when the opcode is that of no packet here. */
+export function decodePacket(raw: Uint8Array | ArrayBuffer): AnyPacket | undefined {
+  const data = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  switch (new WireReader(data).header().opcode) {
+    case ChatMessage.OPCODE: return ChatMessage.decode(data);
+    case HistoryItem.OPCODE: return HistoryItem.decode(data);
+    case HistoryQuery.OPCODE: return HistoryQuery.decode(data);
+    case LoginReply.OPCODE: return LoginReply.decode(data);
+    case LoginRequest.OPCODE: return LoginRequest.decode(data);
+    case SensorReading.OPCODE: return SensorReading.decode(data);
+    default: return undefined;
   }
 }

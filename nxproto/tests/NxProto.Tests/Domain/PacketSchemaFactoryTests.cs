@@ -36,7 +36,7 @@ public sealed class PacketSchemaFactoryTests
                 new("B", s_int, 1, false),
                 new("C", s_int, 1, false)),
             Contract("Twice", new("_value", s_int, 0, false), new("Value", s_int, 1, false)),
-            Contract("Titled", new ContractMember("Header", s_int, 0, false))
+            Contract("Headed", new ContractMember("Header", s_int, 0, false))
         ]));
 
         Assert.Equal(
@@ -44,10 +44,27 @@ public sealed class PacketSchemaFactoryTests
             "App.Bad: 'B' and 'C' share order 1",
             "App.Bad.Thing: type 'System.Object' has no wire format",
             "App.Twice: several members are named 'Value'",
-            "App.Titled: several members are named 'Header'"
+            "App.Headed: several members are named 'Header'"
         ], error.Problems);
         Assert.All(error.Problems, p => Assert.Contains(p, error.Message, StringComparison.Ordinal));
     }
 
-    private static PacketContract Contract(string name, params ContractMember[] members) => new(name, "App." + name, 1, members);
+    [Fact]
+    public void SharedOpcodes_AreRefusedUnlessTheyAreZero()
+    {
+        InvalidContractException error = Assert.Throws<InvalidContractException>(() => PacketSchemaFactory.Create(
+        [
+            Contract("A") with { Opcode = 0x1004 },
+            Contract("B") with { Opcode = 0 },
+            Contract("C") with { Opcode = 0x1004 },
+            Contract("D") with { Opcode = 0 },
+            Contract("E") with { Opcode = 0x1004 },
+            Contract("F") with { Opcode = 0x1005 }
+        ]));
+
+        Assert.Equal(["App.A and App.C and App.E share opcode 0x1004"], error.Problems);
+    }
+
+    // Each has an opcode of its own.
+    private static PacketContract Contract(string name, params ContractMember[] members) => new(name, "App." + name, name[0], members);
 }

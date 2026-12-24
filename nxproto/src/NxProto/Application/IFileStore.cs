@@ -8,6 +8,11 @@ namespace NxProto.Application;
 /// </summary>
 public interface IFileStore
 {
-    /// <summary>Writes a file below <paramref name="directory"/>, replacing one that exists.</summary>
+    /// <summary>Returns the text of a file below <paramref name="directory"/>, or null when there is none.</summary>
+    Task<string?> ReadAsync(string directory, string path, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes a file below <paramref name="directory"/>, replacing one that exists. One with the same text is not touched.
+    /// </summary>
     Task WriteAsync(string directory, GeneratedFile file, CancellationToken cancellationToken = default);
 }

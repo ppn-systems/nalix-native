@@ -69,7 +69,10 @@ nalix_status_t count_packet_read(CountPacket* pkt, const nalix_packet_t* receive
     NxFrame frame;
     nalix_status_t status = nx_receive(received, COUNT_PACKET_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (count_packet_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (count_packet_decode(pkt, frame.data, frame.size) != frame.size) {
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -135,7 +138,11 @@ nalix_status_t echo_packet_read(EchoPacket* pkt, const nalix_packet_t* received)
     NxFrame frame;
     nalix_status_t status = nx_receive(received, ECHO_PACKET_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (echo_packet_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (echo_packet_decode(pkt, frame.data, frame.size) != frame.size) {
+        echo_packet_free(pkt);
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }

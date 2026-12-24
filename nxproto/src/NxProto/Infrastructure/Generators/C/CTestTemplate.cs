@@ -39,6 +39,20 @@ internal static class CTestTemplate
         {
             _ = code.AppendLine($"    test_{CNaming.Function(packet.Name)}();");
         }
+        IReadOnlyList<PacketSchema> known = PacketSchema.WithOpcode(packets);
+        if (known.Count > 0)
+        {
+            _ = code.AppendLine($$"""
+
+                    AnyPacket any;
+                    uint8_t buf[PACKET_HEADER_SIZE];
+                    PacketHeader header = { 0x{{PacketSchema.FindFreeOpcode(known):X4}}U, 0, 0, 0 };
+                    assert(packet_header_encode(&header, buf, sizeof(buf)) == sizeof(buf));
+                    assert(any_packet_decode(&any, buf, sizeof(buf)) && any.opcode == header.opcode);
+                    any_packet_free(&any);
+
+                """);
+        }
         return code.AppendLine("""
                 printf("All tests passed.\n");
                 return 0;
@@ -77,7 +91,7 @@ internal static class CTestTemplate
         int room = packet.IsVariable ? SampleRoom : 0;
         _ = code.AppendLine($$"""
 
-                static uint8_t buf[{{size}} + {{room}}];
+                static uint8_t buf[{{size}} + {{room + 1}}];
                 static uint8_t scratch[sizeof(buf)];
                 size_t written = {{function}}_encode(&pkt, buf, sizeof(buf));
                 assert(written == {{function}}_size(&pkt));
@@ -88,12 +102,24 @@ internal static class CTestTemplate
                     assert({{function}}_encode(&pkt, scratch, n) == 0);
                     assert({{function}}_decode(&parsed, buf, n) == 0);
                 }
-                assert({{function}}_decode(&parsed, buf, written) == written);
+                assert({{function}}_decode(&parsed, buf, written + 1) == written);
                 assert({{function}}_equals(&pkt, &parsed));
             """);
-        if (packet.Fields.Any(f => CTypeMapper.OwnsMemory(f.Type)))
+        if (CTypeMapper.OwnsMemory(packet))
         {
             _ = code.AppendLine($"    {function}_free(&parsed);");
+        }
+        if (packet.Opcode != 0)
+        {
+            _ = code.AppendLine($$"""
+
+                    AnyPacket any;
+                    assert(any_packet_decode(&any, buf, written) && any.opcode == {{CNaming.Macro(name)}}_OPCODE);
+                    assert({{function}}_equals(&pkt, &any.value.{{CNaming.Field(name)}}));
+                    any_packet_free(&any);
+                    assert(!any_packet_decode(&any, buf, written - 1));
+                    assert(!any_packet_decode(&any, buf, written + 1));
+                """);
         }
         _ = code.AppendLine($$"""
                 printf("  [PASS] {{name}}\n");

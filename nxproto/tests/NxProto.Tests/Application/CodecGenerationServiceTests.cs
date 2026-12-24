@@ -17,11 +17,11 @@ public sealed class CodecGenerationServiceTests
     public async Task Generate_WritesTheFilesOfEveryTarget()
     {
         GenerationReport report = await Service(new Generator("a"), new Generator("b"))
-            .GenerateAsync("x.contracts", [new("b", "out/b"), new("a", "out/a")]);
+            .GenerateAsync(["x.contracts"], [new("b", "out/b"), new("a", "out/a")]);
 
         Assert.Equal(1, report.PacketCount);
         Assert.Equal(["Language b", "Language a"], report.Outputs.Select(o => o.Language));
-        Assert.Equal(["out/b/src/Hello.b", "out/a/src/Hello.a"], _store.Written);
+        Assert.Equal(["out/b/src/x.b", "out/a/src/x.a"], _store.Written);
     }
 
     [Fact]
@@ -29,9 +29,9 @@ public sealed class CodecGenerationServiceTests
     {
         CodecGenerationService service = Service(new Generator("a"), new Generator("b", fails: true));
 
-        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GenerateAsync("x.contracts", [new("a", ""), new("b", "")]));
-        _ = await Assert.ThrowsAsync<NotSupportedException>(() => service.GenerateAsync("x.contracts", [new("a", ""), new("c", "")]));
-        _ = await Assert.ThrowsAsync<NotSupportedException>(() => service.GenerateAsync("x.txt", [new("a", "")]));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GenerateAsync(["x.contracts"], [new("a", ""), new("b", "")]));
+        _ = await Assert.ThrowsAsync<NotSupportedException>(() => service.GenerateAsync(["x.contracts"], [new("a", ""), new("c", "")]));
+        _ = await Assert.ThrowsAsync<NotSupportedException>(() => service.GenerateAsync(["x.contracts", "x.txt"], [new("a", "")]));
         Assert.Empty(_store.Written);
     }
 
@@ -39,9 +39,51 @@ public sealed class CodecGenerationServiceTests
     public async Task ContractsWithoutPackets_AreAnError()
     {
         InvalidContractException error = await Assert.ThrowsAsync<InvalidContractException>(
-            () => Service(new Generator("a")).GenerateAsync("empty.contracts", [new("a", "")]));
+            () => Service(new Generator("a")).GenerateAsync(["x.contracts", "empty.contracts"], [new("a", "")]));
 
         Assert.Contains("'empty.contracts' has no class with [Packet]", error.Message, StringComparison.Ordinal);
+        Assert.Empty(_store.Written);
+    }
+
+    [Fact]
+    public async Task SeveralContracts_AreGeneratedTogether()
+    {
+        GenerationReport report = await Service(new Generator("a"))
+            .GenerateAsync(["x.contracts", "y.contracts", "./x.contracts"], [new("a", "out")]);
+
+        Assert.Equal(2, report.PacketCount);
+        Assert.Equal(["out/src/x.a", "out/src/y.a"], _store.Written);
+        Assert.Equal([Path.GetFullPath("z.contracts")], report.LeftOutProjects);
+    }
+
+    [Fact]
+    public async Task OpcodesSharedAcrossContracts_AreAnError()
+    {
+        InvalidContractException error = await Assert.ThrowsAsync<InvalidContractException>(
+            () => Service(new Generator("a")).GenerateAsync(["x.contracts", "yy.contracts", "yz.contracts"], [new("a", "")]));
+
+        Assert.Equal(["App.yy and App.yz share opcode 0x0002"], error.Problems);
+        Assert.Empty(_store.Written);
+    }
+
+    [Fact]
+    public async Task Check_FindsWhatGeneratingWouldChange()
+    {
+        CodecGenerationService service = Service(new Generator("a"));
+        CodecTarget[] targets = [new("a", "out")];
+        _ = await service.GenerateAsync(["x.contracts"], targets);
+        _store.Written.Clear();
+
+        Assert.Empty((await service.CheckAsync(["x.contracts"], targets)).Outdated);
+        _store.Files["out/src/x.a"] = "x\r\n";
+        Assert.Empty((await service.CheckAsync(["x.contracts"], targets)).Outdated);
+
+        _store.Files["out/src/x.a"] = "older\n";
+        CheckReport report = await service.CheckAsync(["x.contracts", "y.contracts"], targets);
+        Assert.Equal(
+            [new OutdatedFile(Path.Combine("out", "src/x.a"), IsMissing: false), new OutdatedFile(Path.Combine("out", "src/y.a"), IsMissing: true)],
+            report.Outdated);
+        Assert.Equal((2, 1), (report.PacketCount, report.LeftOutProjects.Count));
         Assert.Empty(_store.Written);
     }
 
@@ -51,9 +93,15 @@ public sealed class CodecGenerationServiceTests
     {
         public bool CanRead(string path) => path.EndsWith(".contracts", StringComparison.Ordinal);
 
-        public Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<PacketContract>>(
-                path.StartsWith("empty", StringComparison.Ordinal) ? [] : [new PacketContract("Hello", "App.Hello", 1, [])]);
+        // A packet with the name of the file, whose first letter gives the opcode. All refer to x and z.
+        public Task<ContractSet> ReadAsync(string path, CancellationToken cancellationToken = default)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            return Task.FromResult(new ContractSet(name == "empty" ? [] : [new PacketContract(name, "App." + name, (ushort)(name[0] - 'x' + 1), [])])
+            {
+                OtherProjects = [Path.GetFullPath("x.contracts"), Path.GetFullPath("z.contracts")]
+            });
+        }
     }
 
     private sealed class Generator(string id, bool fails = false) : ICodecGenerator
@@ -63,16 +111,22 @@ public sealed class CodecGenerationServiceTests
         public string Id => id;
 
         public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
-            => fails ? throw new InvalidOperationException() : [.. packets.Select(p => new GeneratedFile($"src/{p.Name}.{id}", ""))];
+            => fails ? throw new InvalidOperationException() : [.. packets.Select(p => new GeneratedFile($"src/{p.Name}.{id}", p.Name + "\n"))];
     }
 
     private sealed class Store : IFileStore
     {
         public List<string> Written { get; } = [];
 
+        public Dictionary<string, string> Files { get; } = [];
+
+        public Task<string?> ReadAsync(string directory, string path, CancellationToken cancellationToken = default)
+            => Task.FromResult(this.Files.GetValueOrDefault($"{directory}/{path}"));
+
         public Task WriteAsync(string directory, GeneratedFile file, CancellationToken cancellationToken = default)
         {
             this.Written.Add($"{directory}/{file.Path}");
+            this.Files[$"{directory}/{file.Path}"] = file.Content;
             return Task.CompletedTask;
         }
     }

@@ -44,6 +44,28 @@ internal static class TypeScriptTestTemplate
                   for (let size = 0; size < encoded.byteLength; size++) {
                     assert.throws(() => P.{{name}}.decode(encoded.subarray(0, size)), RangeError);
                   }
+                  const longer = new Uint8Array([...encoded, 0]);
+                  assert.throws(() => P.{{name}}.decode(longer), RangeError);
+                """);
+            if (packet.Opcode != 0)
+            {
+                _ = code.AppendLine("""
+
+                      assert.deepEqual(P.decodePacket(encoded), pkt);
+                      assert.throws(() => P.decodePacket(longer), RangeError);
+                    """);
+            }
+            _ = code.AppendLine("});").AppendLine();
+        }
+        IReadOnlyList<PacketSchema> known = PacketSchema.WithOpcode(packets);
+        if (known.Count > 0)
+        {
+            _ = code.AppendLine($$"""
+                test('a packet with an unknown opcode is undefined', () => {
+                  const header = new Uint8Array(P.PacketHeader.SIZE);
+                  new P.PacketHeader(0x{{PacketSchema.FindFreeOpcode(known):X4}}).encode(header);
+                  assert.equal(P.decodePacket(header), undefined);
+                  assert.throws(() => P.decodePacket(header.subarray(1)), RangeError);
                 });
 
                 """);

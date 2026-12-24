@@ -25,7 +25,7 @@ size_t write_reading(uint8_t *buffer, size_t size)
 
 `SensorReading` has a fixed size, so `uint8_t buffer[SENSOR_READING_MIN_SIZE]` is exactly enough.
 
-Read the header first to find out which packet arrived:
+When any packet can arrive, let `AnyPacket` find out which one it is:
 
 ```c
 #include "packets.h"
@@ -33,21 +33,28 @@ Read the header first to find out which packet arrived:
 
 void read_packet(const uint8_t *data, size_t size)
 {
-    PacketHeader header;
-    if (packet_header_decode(&header, data, size) == 0) return;
+    AnyPacket any;
+    if (!any_packet_decode(&any, data, size)) return; /* incomplete or malformed */
 
-    if (header.opcode == CHAT_MESSAGE_OPCODE) {
-        ChatMessage chat;
-        if (chat_message_decode(&chat, data, size) == 0) return; /* incomplete or malformed */
-        printf("%.*s\n", (int)chat.text.length, (const char *)chat.text.data);
-        chat_message_free(&chat);
+    switch (any.opcode) {
+    case CHAT_MESSAGE_OPCODE: {
+        const ChatMessage *chat = &any.value.chat_message;
+        printf("%.*s\n", (int)chat->text.length, (const char *)chat->text.data);
+        break;
     }
+    default: /* another packet, or one that is not in the contracts */
+        break;
+    }
+    any_packet_free(&any);
 }
 ```
 
+- **One kind of packet**: `chat_message_decode` reads a `ChatMessage` alone. It returns how many bytes it read, or 0 when
+  they are incomplete or malformed, and leaves what follows to you. `packet_header_decode` reads just the header.
+- **Room**: an `AnyPacket` is as large as the largest packet. On a small stack, read the header and then the packet itself.
 - **Size**: `<packet>_size` tells how many bytes a packet needs.
 - **Memory**: reading a packet with text or arrays allocates. Release it with `<packet>_free`, which exists only for such
-  packets. After a failure there is nothing to release.
+  packets, or with `any_packet_free`. After a failure there is nothing to release.
 - **Layout**: structs have the layout of the platform. Never cast a buffer to one.
 - **Alignment and byte order**: the code reads and writes single bytes, so buffers may start at any address and the
   processor may have any byte order.
@@ -56,7 +63,7 @@ void read_packet(const uint8_t *data, size_t size)
 ## Rust
 
 ```rust
-use crate::packets::{ChatMessage, PacketError, PacketHeader, SensorReading};
+use crate::packets::{AnyPacket, PacketError, SensorReading};
 
 pub fn write_reading() -> Result<[u8; SensorReading::MIN_SIZE], PacketError> {
     let reading = SensorReading { device_id: 7, temperature: 21.5, ..Default::default() };
@@ -66,12 +73,15 @@ pub fn write_reading() -> Result<[u8; SensorReading::MIN_SIZE], PacketError> {
 }
 
 pub fn read_packet(data: &[u8]) -> Result<Option<String>, PacketError> {
-    match PacketHeader::decode(data)?.opcode {
-        ChatMessage::OPCODE => Ok(Some(ChatMessage::decode(data)?.text)),
-        _ => Ok(None),
+    match AnyPacket::decode(data)? {
+        Some(AnyPacket::ChatMessage(chat)) => Ok(Some(chat.text)),
+        Some(_) => Ok(None), // another packet
+        None => Ok(None),    // one that is not in the contracts
     }
 }
 ```
+
+`ChatMessage::decode` reads one kind of packet alone, `PacketHeader::decode` just the header.
 
 The module works without `std`. Leave `packets_client.rs` out: only that one needs the client. `packets_client.c` and
 `packets_client.h` are the same for C.
@@ -79,13 +89,47 @@ The module works without `std`. Leave `packets_client.rs` out: only that one nee
 ## TypeScript
 
 ```typescript
-import { ChatMessage, PacketHeader } from './packets.js';
+import { ChatMessage, decodePacket } from './packets.js';
 
 export function writeChat(text: string): Uint8Array {
   return new ChatMessage({ text, sentAt: new Date() }).encode();
 }
 
 export function readPacket(data: Uint8Array): string | undefined {
-  return PacketHeader.decode(data).opcode === ChatMessage.OPCODE ? ChatMessage.decode(data).text : undefined;
+  const packet = decodePacket(data); // undefined when it is not in the contracts
+  return packet instanceof ChatMessage ? packet.text : undefined;
 }
 ```
+
+`decodePacket` returns an `AnyPacket`, which is any of the classes. It throws a `RangeError` when the data is incomplete or
+malformed. `ChatMessage.decode` reads one kind of packet alone, `PacketHeader.decode` just the header.
+
+## Python
+
+```python
+from datetime import datetime, timezone
+
+from packets import ChatMessage, decode_packet
+
+
+def write_chat(text: str) -> bytes:
+    return ChatMessage(text=text, sent_at=datetime.now(timezone.utc)).encode()
+
+
+def read_packet(data: bytes) -> str | None:
+    packet = decode_packet(data)  # None when it is not in the contracts
+    return packet.text if isinstance(packet, ChatMessage) else None
+```
+
+- **Requirements**: Python 3.10 and its standard library. The code passes `mypy --strict`.
+- **Failures**: `decode` and `decode_packet` raise a `ValueError` when the data is incomplete or malformed, and `encode` when a
+  member does not fit into its type.
+- **Arguments**: packets and structures are dataclasses whose arguments have the order of the wire. Give them by name, as that
+  order can change with the contracts. The header can only be given by name.
+- **Header only**: `PacketHeader.decode` reads just the header.
+- **Tests**: `python -m unittest tests/test_packets.py`, or pytest.
+
+## Packets that belong to no contract
+
+`AnyPacket` knows the packets that were generated together and have an opcode. Those of Nalix itself, up to opcode `0x00FF`,
+are not among them.

@@ -18,10 +18,22 @@ public sealed class ProjectContractReader : IContractReader
     public bool CanRead(string path) => Path.GetExtension(path).Equals(".csproj", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
-        => File.Exists(path)
-            ? Read(await new ProjectLoader().LoadAsync(path, cancellationToken).ConfigureAwait(false), cancellationToken)
-            : throw new FileNotFoundException($"Could not find file '{path}'.", path);
+    public async Task<ContractSet> ReadAsync(string path, CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"Could not find file '{path}'.", path);
+        }
+
+        ProjectLoader loader = new();
+        CSharpCompilation compilation = await loader.LoadAsync(path, cancellationToken).ConfigureAwait(false);
+        return new ContractSet(Read(compilation, cancellationToken))
+        {
+            OtherProjects = [.. loader.Loaded
+                .Where(p => p.Compilation != compilation && TypesIn(p.Compilation, cancellationToken).Any(SymbolContractReader.IsPacket))
+                .Select(p => p.Path)]
+        };
+    }
 
     /// <summary>Reads the contracts of a compilation, in the order they are declared.</summary>
     /// <exception cref="InvalidOperationException">The packages of the project are missing.</exception>
@@ -30,10 +42,11 @@ public sealed class ProjectContractReader : IContractReader
         ArgumentNullException.ThrowIfNull(compilation);
 
         return SymbolContractReader.Read(
-            compilation,
-            compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot(cancellationToken).DescendantNodes().OfType<TypeDeclarationSyntax>()
-                .Select(declaration => compilation.GetSemanticModel(tree).GetDeclaredSymbol(declaration, cancellationToken)))
-                .OfType<INamedTypeSymbol>(),
-            "Run 'dotnet restore' on the project first.");
+            compilation, TypesIn(compilation, cancellationToken), "Run 'dotnet restore' on the project first.");
     }
+
+    private static IEnumerable<INamedTypeSymbol> TypesIn(CSharpCompilation compilation, CancellationToken cancellationToken)
+        => compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot(cancellationToken).DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Select(declaration => compilation.GetSemanticModel(tree).GetDeclaredSymbol(declaration, cancellationToken)))
+            .OfType<INamedTypeSymbol>();
 }

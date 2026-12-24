@@ -1,6 +1,34 @@
 # Changelog
 
-## 0.3.0 - Unreleased
+## 0.4.0 - Unreleased
+
+### Breaking
+
+- **Generated code** refuses data that goes on after a packet, as Nalix does. `decode` in Rust and TypeScript and `*_read` and
+  `*_next` in C fail, where they left out what a newer host had added. `*_decode` in C still returns how much it read.
+- Two packets with the same opcode are an error, as they are for the compiler of Nalix.
+- A packet or type cannot be named `AnyPacket`, nor `Object` or `decodePacket` in TypeScript.
+- C members with a name that GNU C, `errno.h` or C++ takes end in an underscore: `linux_`, `unix_`, `errno_`, `thread_local_`,
+  `static_assert_`, `bitand_`, `wchar_t_` and the like.
+
+### Added
+
+- **Python**: `--python` writes dataclasses with type hints for Python 3.10 and later, which need only the standard library.
+- `AnyPacket` reads whichever packet arrives: `AnyPacket::decode` in Rust, `decodePacket` in TypeScript, `decode_packet` in
+  Python, `any_packet_decode` and `any_packet_free` in C.
+- Several projects or assemblies can be given, whose packets go into the same files.
+- A note names the projects whose packets are left out because only another project refers to them.
+- `--check` writes nothing and exits with 1 when files differ from the contracts.
+- Rust clients learn from `packets_client.rs` which packets have an `IsTerminator`, and collect a stream without its
+  terminator. This needs `nalix-native` 0.4.0.
+
+### Fixed
+
+- The opcode of a packet that implements `IPacketStaticOpcode` explicitly or in a base class was 0, which stands for any
+  packet.
+- Files that stay the same are not written again, so that nothing is built again because of them.
+
+## 0.3.0 - 2026-12-22
 
 ### Breaking
 

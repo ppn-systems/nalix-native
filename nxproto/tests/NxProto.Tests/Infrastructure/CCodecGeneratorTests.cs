@@ -82,6 +82,15 @@ public sealed class CCodecGeneratorTests
     }
 
     [Fact]
+    public void AnyPacket_HoldsThoseWithAnOpcode()
+    {
+        string header = Packets.Generate(_generator, "include/packets.h", Packets.Create("Known", 1), Packets.Create("Free", 0));
+
+        Assert.Contains("    union {\n        Known known;\n    } value;\n} AnyPacket;", header, StringComparison.Ordinal);
+        Assert.DoesNotContain("AnyPacket", Packets.Generate(_generator, "include/packets.h", Packets.Create("Free", 0)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Header_DeclaresOnlyTheTypesInUse()
     {
         string header = Packets.Generate(_generator, "include/packets.h",

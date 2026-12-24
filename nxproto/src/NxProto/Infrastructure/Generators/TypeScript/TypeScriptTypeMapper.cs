@@ -11,12 +11,14 @@ namespace NxProto.Infrastructure.Generators.TypeScript;
 /// </summary>
 internal static class TypeScriptTypeMapper
 {
-    /// <summary>Types that the generated code uses itself.</summary>
+    /// <summary>
+    /// Names that the generated code uses itself, and <c>Object</c>, which no class can have in a CommonJS module.
+    /// </summary>
     public static IReadOnlyList<string> Types { get; } =
     [
-        "Array", "ArrayBuffer", "BigInt", "DataView", "Date", "DateTime", "DateTimeOffset", "Guid", "Map", "Math", "Number", "Omit",
-        "PacketHeader", "PacketInit", "Partial", "RangeError", "ReadonlyMap", "TextDecoder", "TextEncoder", "Uint8Array",
-        "WireReader", "WireWriter"
+        "AnyPacket", "Array", "ArrayBuffer", "BigInt", "DataView", "Date", "DateTime", "DateTimeOffset", "Guid", "Map", "Math",
+        "Number", "Object", "Omit", "PacketHeader", "PacketInit", "Partial", "RangeError", "ReadonlyMap", "TextDecoder",
+        "TextEncoder", "Uint8Array", "WireReader", "WireWriter", "decodePacket"
     ];
 
     /// <summary>Returns the name of a property.</summary>

@@ -52,7 +52,8 @@ void text_array_free(TextArray* value);
 // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
 // *_size returns the number of bytes that *_encode needs, or 0 when a value is invalid.
 // *_decode overwrites the packet and returns the number of bytes read, or 0 when the data is incomplete
-// or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one.
+// or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one. Hosts
+// refuse data that goes on after the packet: compare the result with buf_size to do the same.
 size_t packet_header_encode(const PacketHeader* header, uint8_t* buf, size_t buf_size);
 size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf_size);
 
@@ -195,6 +196,27 @@ size_t sensor_reading_size(const SensorReading* pkt);
 size_t sensor_reading_encode(const SensorReading* pkt, uint8_t* buf, size_t buf_size);
 size_t sensor_reading_decode(SensorReading* pkt, const uint8_t* buf, size_t buf_size);
 bool sensor_reading_equals(const SensorReading* a, const SensorReading* b);
+
+/** Any of the packets that have an opcode: the member of the union that belongs to the opcode holds it. */
+typedef struct {
+    uint16_t opcode;
+    union {
+        ChatMessage chat_message;
+        HistoryItem history_item;
+        HistoryQuery history_query;
+        LoginReply login_reply;
+        LoginRequest login_request;
+        SensorReading sensor_reading;
+    } value;
+} AnyPacket;
+
+/**
+ * Reads the packet that fills the buffer, whichever it is. Returns false when it is incomplete, malformed or shorter than
+ * the buffer. When the opcode is that of no packet here, only the opcode is set.
+ */
+bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size);
+/** Releases what the packet owns, if anything, and resets it. */
+void any_packet_free(AnyPacket* any);
 
 #ifdef __cplusplus
 }
