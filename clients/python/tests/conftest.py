@@ -1,10 +1,14 @@
 import os
+import signal
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 import nalix
+
+# Python leaves Ctrl+C alone where the shell ignores it, as it does for jobs in the background. Some tests press it.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 URLS: list[Any] = [os.environ[name] for name in ("NALIX_INTEROP_TCP", "NALIX_INTEROP_WS") if name in os.environ]
 
