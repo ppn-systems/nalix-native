@@ -8,6 +8,7 @@
 | :--- | :--- |
 | Rust | `../../tests/with-interop-host.sh cargo test --test interop` |
 | C ABI | `../../tests/with-interop-host.sh tests/c/run.sh` |
+| Python | `../../tests/with-interop-host.sh python -m pytest` |
 | TypeScript | `../../tests/with-interop-host.sh npm test` |
 
 Without the host, the clients skip these tests.

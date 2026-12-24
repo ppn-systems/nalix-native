@@ -73,6 +73,6 @@ template: |
 
   $CHANGES
 
-  Changes in detail: [native client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/native/CHANGELOG.md) · [TypeScript client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/ts/CHANGELOG.md) · [NxProto](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/nxproto/CHANGELOG.md)
+  Changes in detail: [native client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/native/CHANGELOG.md) · [Python client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/python/CHANGELOG.md) · [TypeScript client](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/clients/ts/CHANGELOG.md) · [NxProto](https://github.com/$OWNER/$REPOSITORY/blob/v$RESOLVED_VERSION/nxproto/CHANGELOG.md)
 
   **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION

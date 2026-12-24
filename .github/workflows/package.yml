@@ -63,6 +63,29 @@ jobs:
             clients/native/tests/c/run.sh "dist/libnalix-$platform"
           )
         done
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      if: inputs.product == 'python' && !inputs.container
+      with:
+        python-version: '3.13'
+    - name: Build and try the Python package
+      if: inputs.product == 'python'
+      run: |
+        if [ -d /opt/python/cp313-cp313 ]; then export PATH="/opt/python/cp313-cp313/bin:$PATH"; fi
+        if ! command -v rustup > /dev/null; then
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        python -m venv build/python
+        if [ "$RUNNER_OS" = Windows ]; then export PATH="$PWD/build/python/Scripts:$PATH"; else export PATH="$PWD/build/python/bin:$PATH"; fi
+        python -m pip install --quiet maturin==1.17.0 pytest
+        for pair in $TARGETS; do
+          rustup target add "${pair#*=}"
+          python scripts/package-python.py "${pair#*=}" "${pair%%=*}" dist
+        done
+        # pip takes the one for this machine.
+        python -m pip install --no-index --find-links dist nalix
+        python -m pytest clients/python
     - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       if: inputs.product == 'nxproto'
       with:
@@ -89,7 +112,9 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.product }}-${{ inputs.name }}
-        path: dist/*.zip
+        path: |
+          dist/*.zip
+          dist/*.whl
         if-no-files-found: error
         retention-days: 7
 
@@ -115,7 +140,7 @@ jobs:
         path: files
     - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
-        subject-path: files/*.zip
+        subject-path: files/*
     - name: Add to the release
       run: |
         commit="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
@@ -123,4 +148,4 @@ jobs:
           echo "::notice::$TAG is made from $commit by now, whose run adds this package."
           exit 0
         fi
-        gh release upload "$TAG" files/*.zip --clobber
+        gh release upload "$TAG" files/* --clobber

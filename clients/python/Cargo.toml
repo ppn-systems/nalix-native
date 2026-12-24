@@ -1,0 +1,24 @@
+[package]
+name = "nalix-python"
+version = "0.4.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Python bindings of the Nalix client core"
+license = "Apache-2.0"
+repository = "https://github.com/ppn-systems/nalix-native"
+# Released as wheels on PyPI, see pyproject.toml.
+publish = false
+
+[lib]
+name = "_nalix"
+crate-type = ["cdylib"]
+
+[dependencies]
+nalix-native = { path = "../native" }
+# abi3: one wheel per platform serves every Python from 3.10 on.
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

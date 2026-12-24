@@ -9,13 +9,14 @@ Thank you for helping. Questions, bugs and ideas are welcome as
 | Folder | Content |
 | :--- | :--- |
 | [`clients/native`](clients/native) | The native client: Rust and the C ABI |
+| [`clients/python`](clients/python) | The Python package around the native client |
 | [`clients/ts`](clients/ts) | The TypeScript client |
 | [`nxproto`](nxproto) | The code generator |
 | [`examples`](examples) | Contracts and the code generated from them |
 | [`tests`](tests) | A Nalix host for interop tests |
 | [`docs`](docs/README.md) | Guides and reference; start with the [architecture](docs/architecture.md) |
 
-You need Rust, Node.js 22.18 or later, the .NET 10 SDK, and gcc or clang, each only for the parts that use it.
+You need Rust, Python 3.10 or later, Node.js 22.18 or later, the .NET 10 SDK, and gcc or clang, each only for the parts that use it.
 
 ## Checking a change
 
@@ -31,6 +32,12 @@ Native client:
 cd clients/native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && tests/c/run.sh
 ```
 
+Python client, in a virtual environment:
+
+```bash
+cd clients/python && pip install maturin pytest mypy && maturin develop && python -m pytest && mypy
+```
+
 TypeScript client:
 
 ```bash
@@ -42,7 +49,8 @@ A change to a session also has to pass the [interop tests](tests/README.md).
 ## Rules
 
 - **The C# SDK is the reference.** Names, behavior and the place of a class follow it, in the style of the language.
-- **Both clients change together**, unless a platform rules it out. Say so in the pull request then.
+- **Both clients change together**, native and TypeScript, unless a platform rules it out. Say so in the pull request then.
+  What the native client gains, the Python package offers too.
 - **Dependencies between folders point one way.** The [architecture](docs/architecture.md) says which.
 - **Generated code is not edited.** Change the generator or the contracts, then run `scripts/generate-code.sh` and commit
   the result; the CI compares.
@@ -55,20 +63,22 @@ A change to a session also has to pass the [interop tests](tests/README.md).
 For maintainers. Everything is released together, under one version.
 
 1. Every commit on `main` updates the draft of the next version on the
-   [releases](https://github.com/ppn-systems/nalix-native/releases) page: the notes, the `nxproto` programs and the libraries
-   for C, tried on each platform. A file is there as soon as it is built.
-2. **Publish the draft** once it has every file you want: ten, five each of `nxproto` and `libnalix`. That creates the tag, and
-   the packages go to npm and crates.io. Files that are built later are added too, unless the repository has immutable
-   releases, which nothing can be added to.
+   [releases](https://github.com/ppn-systems/nalix-native/releases) page: the notes, the `nxproto` programs, the libraries
+   for C and the Python wheels, tried on each platform. A file is there as soon as it is built.
+2. **Publish the draft** once it has every file you want: fifteen, five each of `nxproto`,
+   `libnalix` and the Python wheels. That creates the tag, and the packages go to npm, crates.io and
+   PyPI. Files that are built later are added too, unless the repository has immutable
+   releases, which nothing can be added to. Run the workflow *Publish* again then, to send late wheels to PyPI.
 3. Set the next version, with a new section in the changelogs:
 
    ```bash
    scripts/version.py 1.2.3
    ```
 
-As long as the version stays one that is released, commits on `main` are tested and nothing more. The secrets `NPM_TOKEN` and
-`CARGO_REGISTRY_TOKEN` allow publishing to the registries. Where one is missing that step ends with a warning; run the
-workflow *Publish* with the tag once it is there. It also takes the tag of a draft, to send the packages first.
+As long as the version stays one that is released, commits on `main` are tested and nothing more. The secrets `NPM_TOKEN`,
+`CARGO_REGISTRY_TOKEN` and `PYPI_TOKEN` allow publishing to the registries. Where one is missing that step ends with a
+warning; run the workflow *Publish* with the tag once it is there. It also takes the tag of a draft, to send the packages
+first.
 
 The CI runs only what a change can affect. `python3 .github/scripts/ci_plan.py` prints the parts, and a new folder has to be
 added there. `CI OK` is the check that a pull request needs.

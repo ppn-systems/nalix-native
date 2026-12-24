@@ -34,13 +34,16 @@ SHARDS = {
     "native-macos": {"inputs": NATIVE},
     "android": {"inputs": ["clients/native/src/*", "clients/native/Cargo.*", "clients/native/build.rs"]},
     "interop": {"inputs": ["clients/*", "tests/*", "Directory.Build.props"]},
+    "python": {"inputs": [
+        "clients/python/*", "clients/native/src/*", "clients/native/Cargo.*", "clients/native/build.rs", "examples/python/*",
+        "scripts/package-*.py"]},
     "typescript": {"inputs": ["clients/ts/*", "examples/ts/*", "tests/vectors/*"]},
     "nxproto": {"inputs": [
         "nxproto/*", "examples/*", "tests/Nalix.InteropHost/*", "scripts/generate-code.sh", "clients/*/tests/*packets/*",
-        "clients/native/include/*", "Directory.Build.props", ".editorconfig"]},
+        "clients/python/tests/packets.py", "clients/native/include/*", "Directory.Build.props", ".editorconfig"]},
     # Builds what a release contains, without releasing it. On the default branch the release itself does that.
     "packages": {"inputs": [
-        "scripts/package-native.py", ".github/workflows/release.yml", ".github/workflows/package.yml", 
+        "scripts/package-*.py", ".github/workflows/release.yml", ".github/workflows/package.yml", "clients/python/*",
         "clients/native/Cargo.*", "clients/native/build.rs", "clients/native/include/*", "clients/native/src/ffi/*", "clients/native/tests/c/*", "nxproto/src/*.csproj",
         "nxproto/src/*/Infrastructure/Contracts/*", "Directory.Build.props"]},
     "lint": {"inputs": [".github/*", "scripts/*"]},

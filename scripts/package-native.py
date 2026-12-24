@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CRATE = ROOT / "clients/native"
 
 
-def cargo(*arguments, **options):
-    return subprocess.run(["cargo", *arguments], cwd=CRATE, check=True, **options)
+def cargo(*arguments, crate=CRATE, **options):
+    return subprocess.run(["cargo", *arguments], cwd=crate, check=True, **options)
 
 
 def libraries(target):
@@ -35,7 +35,8 @@ def linked_packages(metadata):
             if is_linked and dependency["pkg"] not in found:
                 found.add(dependency["pkg"])
                 waiting.append(dependency["pkg"])
-    return sorted((p for p in metadata["packages"] if p["id"] in found), key=lambda p: (p["name"], p["version"]))
+    # Those without a source are in this repository.
+    return sorted((p for p in metadata["packages"] if p["id"] in found and p["source"]), key=lambda p: (p["name"], p["version"]))
 
 
 def license_files(package):
@@ -50,8 +51,9 @@ def license_files(package):
     return files
 
 
-def third_party_licenses(target):
-    output = cargo("metadata", "--format-version", "1", "--locked", "--filter-platform", target, stdout=subprocess.PIPE)
+def third_party_licenses(target, crate=CRATE):
+    command = ("metadata", "--format-version", "1", "--locked", "--filter-platform", target)
+    output = cargo(*command, crate=crate, stdout=subprocess.PIPE)
     packages_of = {}
     for package in linked_packages(json.loads(output.stdout)):
         for file in license_files(package):

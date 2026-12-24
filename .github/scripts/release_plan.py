@@ -19,6 +19,7 @@ import sys
 
 SOURCES = {
     "libnalix": ["clients/native", "scripts/package-native.py", "LICENSE"],
+    "python": ["clients/native", "clients/python", "scripts/package-native.py", "scripts/package-python.py", "LICENSE"],
     "nxproto": ["nxproto/src", "Directory.Build.props"],
 }
 WORKFLOW = [".github/workflows/package.yml"]
@@ -36,6 +37,14 @@ PACKAGES = [
      "targets": "win-x64=x86_64-pc-windows-msvc"},
     {"product": "libnalix", "name": "osx", "os": "macos-latest", "container": "",
      "targets": "osx-arm64=aarch64-apple-darwin osx-x64=x86_64-apple-darwin"},
+    {"product": "python", "name": "linux-x64", "os": "ubuntu-latest", "container": MANYLINUX + "x86_64",
+     "targets": "manylinux_2_28_x86_64=x86_64-unknown-linux-gnu"},
+    {"product": "python", "name": "linux-arm64", "os": "ubuntu-24.04-arm", "container": MANYLINUX + "aarch64",
+     "targets": "manylinux_2_28_aarch64=aarch64-unknown-linux-gnu"},
+    {"product": "python", "name": "win-x64", "os": "windows-latest", "container": "",
+     "targets": "win_amd64=x86_64-pc-windows-msvc"},
+    {"product": "python", "name": "osx", "os": "macos-latest", "container": "",
+     "targets": "macosx_11_0_arm64=aarch64-apple-darwin macosx_11_0_x86_64=x86_64-apple-darwin"},
     {"product": "nxproto", "name": "linux-x64", "os": "ubuntu-latest", "container": "", "targets": "linux-x64=linux-x64"},
     {"product": "nxproto", "name": "linux-arm64", "os": "ubuntu-24.04-arm", "container": "",
      "targets": "linux-arm64=linux-arm64"},
@@ -53,8 +62,18 @@ def releases(path):
     return f"repos/{os.environ['GITHUB_REPOSITORY']}/releases{path}"
 
 
+def python_version():
+    """The version as Python writes it: 1.0.0-rc.1 becomes 1.0.0rc1."""
+    version = subprocess.run([sys.executable, "scripts/version.py"], check=True, capture_output=True, text=True).stdout
+    number, _, suffix = version.strip().partition("-")
+    return number + suffix.replace(".", "").replace("alpha", "a").replace("beta", "b")
+
+
 def files_of(package):
-    return {f"{package['product']}-{pair.split('=')[0]}.zip" for pair in package["targets"].split()}
+    platforms = [pair.split("=")[0] for pair in package["targets"].split()]
+    if package["product"] == "python":
+        return {f"nalix-{python_version()}-cp310-abi3-{platform}.whl" for platform in platforms}
+    return {f"{package['product']}-{platform}.zip" for platform in platforms}
 
 
 def is_unchanged(product, commit):
