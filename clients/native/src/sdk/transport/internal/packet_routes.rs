@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use crate::abstractions::networking::packets::Packet;
-use crate::abstractions::networking::protocols::ProtocolReason;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
+use crate::sdk::transport::cancel_token::cancelled;
 
 /// Calls a filter of the user's. It runs on the thread that reads the connection, which must outlive a panic in it; that
 /// packet then counts as not matching.
@@ -27,6 +28,7 @@ struct Inbox {
     queue: Mutex<Queue>,
     changed: Condvar,
     capacity: usize,
+    cancelled: AtomicBool,
 }
 
 impl Inbox {
@@ -36,11 +38,18 @@ impl Inbox {
 
     fn push(&self, packet: Packet) {
         let mut queue = self.lock();
+        if queue.ended.is_some() {
+            return; // cancelled since the packet was accepted
+        }
         if queue.packets.len() == self.capacity {
             queue.packets.pop_front();
         }
         queue.packets.push_back(packet);
-        self.changed.notify_all();
+        let was_empty = queue.packets.len() == 1;
+        drop(queue); // so that the reader does not wake up only to wait for the lock
+        if was_empty {
+            self.changed.notify_all(); // nobody waits while there are packets
+        }
     }
 
     fn end(&self, error: NalixError) {
@@ -50,11 +59,10 @@ impl Inbox {
 
     /// Ends without the packets that wait.
     fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
         let mut queue = self.lock();
         queue.packets.clear();
-        queue.ended.get_or_insert(
-            NalixError::new(StatusCode::Cancelled, "The stream was cancelled").with_reason(ProtocolReason::CANCELLED),
-        );
+        queue.ended.get_or_insert_with(cancelled);
         self.changed.notify_all();
     }
 }
@@ -104,12 +112,13 @@ impl PacketRoutes {
 
     fn add(self: &Arc<Self>, capacity: Option<usize>, request: Option<Request>, accepts: Filter) -> Route {
         let capacity = capacity.map_or(usize::MAX, |c| c.max(1));
-        let inbox = Arc::new(Inbox { queue: Mutex::default(), changed: Condvar::new(), capacity });
+        let (queue, changed, cancelled) = (Mutex::default(), Condvar::new(), AtomicBool::new(false));
+        let inbox = Arc::new(Inbox { queue, changed, capacity, cancelled });
         let mut table = self.lock();
         table.next_id += 1;
         let id = table.next_id;
         table.entries.push(Entry { id, accepts, request, inbox: inbox.clone() });
-        Route(CancelHandle { routes: self.clone(), id, inbox })
+        Route { routes: self.clone(), id, inbox }
     }
 
     /// Delivers a packet. Gives it back unless a route claimed it.
@@ -150,33 +159,36 @@ impl PacketRoutes {
         }
     }
 
+    /// The table without the routes that were cancelled.
     fn lock(&self) -> MutexGuard<'_, Table> {
-        self.table.lock().unwrap_or_else(|e| e.into_inner())
+        let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        table.entries.retain(|e| !e.inbox.cancelled.load(Ordering::SeqCst));
+        table
     }
 }
 
 /// Ends a stream or channel from any thread. Its reader stops waiting and fails with CANCELLED; the session and all
 /// other requests go on.
 #[derive(Clone)]
-pub struct CancelHandle {
+pub struct CancelHandle(Arc<Inbox>);
+
+impl CancelHandle {
+    /// Leaves the table alone: filters run under its lock, and one that calls this would hang the session.
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+/// The receiving end of a route; dropping it removes the route.
+pub struct Route {
     routes: Arc<PacketRoutes>,
     id: u64,
     inbox: Arc<Inbox>,
 }
 
-impl CancelHandle {
-    pub fn cancel(&self) {
-        self.routes.remove(self.id);
-        self.inbox.cancel();
-    }
-}
-
-/// The receiving end of a route; dropping it removes the route.
-pub struct Route(CancelHandle);
-
 impl Route {
     pub fn cancel_handle(&self) -> CancelHandle {
-        self.0.clone()
+        CancelHandle(self.inbox.clone())
     }
 
     /// The next packet. Fails with DEADLINE_EXCEEDED at `deadline`, or with the reason once the route has ended and
@@ -187,7 +199,7 @@ impl Route {
 
     /// As [`receive`](Self::receive), but None when `deadline` has passed.
     pub fn poll(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
-        let inbox = &self.0.inbox;
+        let inbox = &self.inbox;
         let mut queue = inbox.lock();
         loop {
             if let Some(packet) = next(&mut queue)? {
@@ -208,7 +220,7 @@ impl Route {
 
     /// A packet that has already arrived.
     pub fn try_receive(&self) -> Result<Option<Packet>> {
-        next(&mut self.0.inbox.lock())
+        next(&mut self.inbox.lock())
     }
 }
 
@@ -225,6 +237,23 @@ fn next(queue: &mut Queue) -> Result<Option<Packet>> {
 
 impl Drop for Route {
     fn drop(&mut self) {
-        self.0.routes.remove(self.0.id);
+        self.routes.remove(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_route_takes_nothing_more() {
+        let routes = Arc::<PacketRoutes>::default();
+        let request = Packet::new(1, b"").with_sequence_id(5);
+        let route = routes.claim(&request, |_| true);
+        assert!(routes.deliver(request.clone()).is_none());
+        route.cancel_handle().cancel();
+        assert_eq!(routes.deliver(request.clone()), Some(request.clone()));
+        route.inbox.push(request); // from a delivery that had begun before
+        assert_eq!(route.try_receive().unwrap_err().code, StatusCode::Cancelled);
     }
 }

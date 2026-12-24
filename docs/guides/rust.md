@@ -34,6 +34,10 @@ runtime.
 with `CANCELLED`. Dropping the last `Session` does the same in the background, so call `disconnect()` before the process
 exits.
 
+While `connect_with_resume()` runs, requests of other threads wait for it. When several threads call it, one
+authenticates, and to the others the session counts as resumed. After it failed or was cancelled, requests fail with
+`UNAVAILABLE` until the session is authenticated: call it again, or `disconnect()` to give up.
+
 ## Reconnects
 
 With `auto_reconnect` a lost connection is opened again and the session resumed. A session that was authenticated once
@@ -108,6 +112,28 @@ fn chat(session: &Session) -> nalix::Result<()> {
 
 What the members of a packet become is in the [type mapping](../type-mapping.md).
 
+## Cancelling
+
+A `CancelToken` ends calls from another thread, while the session and its other calls go on:
+
+```rust
+use nalix::{CancelToken, Packet, Session, StatusCode};
+
+fn ask(session: &Session, token: &CancelToken) -> nalix::Result<Option<Packet>> {
+    match session.with_cancel(token).request(&Packet::new(0x0200, b"hello")) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error) if error.code == StatusCode::Cancelled => Ok(None), // token.cancel() was called
+        Err(error) => Err(error),
+    }
+}
+```
+
+`with_cancel` returns the same session for calls that the token may end: requests with their retries and the wait for a
+reconnect, streams, channels, `wait_for`, connecting. It costs next to nothing, so call it where you need it. A token can
+serve many calls. It stays cancelled, so take a new one for the next call.
+
+The server is not told: a request that has been sent may still be carried out.
+
 ## Coming from the C# SDK
 
 | `Nalix.SDK` | here |
@@ -120,7 +146,7 @@ What the members of a packet become is in the [type mapping](../type-mapping.md)
 | `SubscribeChannel` | `channel`, `channel_opcode` |
 | `AwaitPacketAsync` | `wait_for` |
 | `OnResumedAsync`, `OnReauthenticateAsync` | `on_resumed`, `on_reauthenticate` in `SessionOptions` |
-| `CancellationToken` | `disconnect` for the whole session, `cancel_handle` for a stream or channel; requests have timeouts |
+| `CancellationToken` | `CancelToken` with `with_cancel`; `cancel_handle` for one stream or channel; `disconnect` for the whole session |
 | `On<T>`, `OnOnce` | `on`, `once`, `on_opcode`, `once_opcode`, `on_packet` |
 | `OnConnected`, `OnDisconnected`, `OnReady`, `OnError` | `on_state_change`, `on_disconnected`, `on_ready`, `on_error` |
 
@@ -131,4 +157,5 @@ Pin the key of the server with `server_public_key` where you can. Otherwise the 
 
 ## Features
 
-`tls`, on by default, allows `wss://`. Without it the crate needs no C or assembly code.
+`tls`, on by default, allows `wss://` and makes encryption faster on `tcp://` and `ws://` too: on x64 two to seven times,
+most of all for small packets. Without it the crate needs no C or assembly code.

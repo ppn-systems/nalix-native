@@ -142,7 +142,9 @@ fn reconnect_callbacks_tell_a_resumed_session_from_a_new_one() {
 unsafe extern "C" fn destroy(session: *const NalixSession, done: *mut c_void) -> i32 {
     unsafe {
         nalix_session_destroy(session.cast_mut());
-        (*done.cast::<Sender<()>>()).send(()).unwrap();
+        // A copy, because the test and its sender may be gone before `send` has returned.
+        let done = (*done.cast::<Sender<()>>()).clone();
+        done.send(()).unwrap();
     }
     OK
 }
@@ -266,5 +268,54 @@ fn requests_and_packets_with_options() {
     let (id, encrypted) = send(0, 2);
     assert!(id != 0 && !encrypted);
     assert_eq!(host.count(ProtocolOpCode::SESSION_INIT.0), 1);
+    unsafe { nalix_session_destroy(session) };
+}
+
+#[test]
+fn a_token_cancels_requests_without_the_session() {
+    let host = Host::start();
+    let session = connected(&host);
+    let mut token = null_mut();
+    unsafe {
+        assert_eq!(nalix_cancel_token_create(null_mut()), StatusCode::InvalidArgument as i32);
+        assert_eq!(nalix_cancel_token_create(&mut token), OK);
+    }
+    let request = move |session: Handle<NalixSession>, token: Handle<NalixCancelToken>, opcode| {
+        let size = size_of::<NalixRequestOptions>();
+        let options = NalixRequestOptions { struct_size: size, cancel: token.get(), ..Default::default() };
+        unsafe { nalix_session_request_with(session.get(), opcode, null(), 0, &options, null_mut()) }
+    };
+    assert_eq!(request(Handle(session), Handle(token), ECHO), OK);
+
+    let handles = [(); 2].map(|()| (Handle(session), Handle(token)));
+    let waiting = handles.map(|(session, token)| thread::spawn(move || request(session, token, SILENT)));
+    while host.count(SILENT) < 2 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let started = Instant::now();
+    unsafe { nalix_cancel_token_cancel(token) };
+    let cancelled = StatusCode::Cancelled as i32;
+    assert_eq!(waiting.map(|w| w.join().unwrap()), [cancelled; 2]);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(request(Handle(session), Handle(token), ECHO), cancelled);
+    assert_eq!(host.count(ECHO), 1);
+    assert_eq!(echo(session), OK);
+    unsafe {
+        nalix_cancel_token_cancel(null());
+        nalix_cancel_token_destroy(token);
+        nalix_cancel_token_destroy(null_mut());
+        nalix_session_destroy(session);
+    }
+}
+
+/// The options of a program whose `nalix.h` had no `cancel` yet end where that member begins now.
+#[test]
+fn options_without_a_token_are_accepted() {
+    let host = Host::start();
+    let session = connected(&host);
+    let before = std::mem::offset_of!(NalixRequestOptions, cancel);
+    let garbage = std::ptr::dangling::<NalixCancelToken>();
+    let options = NalixRequestOptions { struct_size: before, cancel: garbage, ..Default::default() };
+    assert_eq!(unsafe { nalix_session_request_with(session, ECHO, null(), 0, &options, null_mut()) }, OK);
     unsafe { nalix_session_destroy(session) };
 }

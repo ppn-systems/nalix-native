@@ -318,6 +318,7 @@ dependencies = [
  "polling",
  "poly1305",
  "rcgen",
+ "ring",
  "rustls",
  "salsa20",
  "sha3",

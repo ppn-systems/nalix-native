@@ -12,6 +12,7 @@ use crate::codec::protocol_frames::{bytes_at, fixed_payload, system_packet, Cont
 use crate::codec::security::handshake_x25519::{self as schedule, Key};
 use crate::codec::security::proof_of_work;
 use crate::environment::random::secure_random;
+use crate::sdk::transport::internal::caller::Caller;
 use crate::sdk::transport::internal::core::{Core, Exchange};
 
 /// What a handshake established.
@@ -22,12 +23,46 @@ pub struct HandshakeResult {
     pub server_public_key: [u8; 32],
 }
 
-/// Runs the authenticated X25519 handshake on an open connection. Matches HandshakeExtensions.HandshakeAsync.
-pub fn handshake(core: &Core) -> Result<HandshakeResult> {
-    let link = core.current_link();
-    let result = core.negotiate(|| ClientHandshake::new(core)?.run())?;
-    core.mark_authenticated(link);
+/// A server key that was trusted because no other was known.
+pub type NewlyTrusted = Option<[u8; 32]>;
+
+/// Runs the authenticated X25519 handshake on an open connection, unless that is authenticated already. Matches
+/// HandshakeExtensions.HandshakeAsync.
+pub fn handshake(caller: Caller) -> Result<HandshakeResult> {
+    let (result, trusted) = {
+        let _turn = caller.take_turn(caller.epoch(), Some(caller.options.connect_timeout), false)?;
+        match established(&caller) {
+            Some(result) => (result, None), // hosts refuse a second one
+            None => negotiate(caller)?,
+        }
+    };
+    report(&caller, trusted);
     Ok(result)
+}
+
+/// The handshake itself, for a caller whose turn it is and who [reports](report) the key once it is over.
+pub fn negotiate(caller: Caller) -> Result<(HandshakeResult, NewlyTrusted)> {
+    let link = caller.begin_authentication();
+    let result = ClientHandshake::new(caller)?.run()?;
+    caller.mark_authenticated(link);
+    Ok(result)
+}
+
+pub fn report(core: &Core, trusted: NewlyTrusted) {
+    if let (Some(key), Some(on_trusted)) = (trusted, &core.options.on_server_key_trusted) {
+        let _ = catch_unwind(AssertUnwindSafe(|| on_trusted(&key)));
+    }
+}
+
+/// What an earlier handshake established, if the connection is authenticated.
+fn established(core: &Core) -> Option<HandshakeResult> {
+    if !core.is_authenticated() {
+        return None;
+    }
+    core.with_state(|s| {
+        let server_public_key = core.options.server_public_key.or(s.trusted_server_key)?;
+        Some(HandshakeResult { session_token: s.session_token, server_public_key })
+    })
 }
 
 struct ServerChallenge {
@@ -47,7 +82,7 @@ struct Keys {
 /// Every handshake frame is plaintext. The session state stays untouched until [`establish`](Self::establish), so a
 /// handshake that fails earlier leaves the previous session resumable; one that fails there leaves no key installed.
 struct ClientHandshake<'a> {
-    core: &'a Core,
+    caller: Caller<'a>,
     secret: StaticSecret,
     public: [u8; 32],
     nonce: [u8; 32],
@@ -56,21 +91,21 @@ struct ClientHandshake<'a> {
 }
 
 impl<'a> ClientHandshake<'a> {
-    fn new(core: &'a Core) -> Result<Self> {
+    fn new(caller: Caller<'a>) -> Result<Self> {
         let secret = StaticSecret::from(*Zeroizing::new(secure_random::<32>()?));
         Ok(Self {
-            core,
+            caller,
             public: PublicKey::from(&secret).to_bytes(),
             secret,
             nonce: secure_random()?,
-            deadline: Instant::now() + core.options.connect_timeout,
-            epoch: core.epoch(),
+            deadline: Instant::now() + caller.options.connect_timeout,
+            epoch: caller.epoch(),
         })
     }
 
-    fn run(&self) -> Result<HandshakeResult> {
-        let options = &self.core.options;
-        let known = options.server_public_key.or_else(|| self.core.with_state(|s| s.trusted_server_key));
+    fn run(&self) -> Result<(HandshakeResult, NewlyTrusted)> {
+        let options = &self.caller.options;
+        let known = options.server_public_key.or_else(|| self.caller.with_state(|s| s.trusted_server_key));
         if known.is_none() && !options.allow_tofu {
             return Err(NalixError::new(StatusCode::PermissionDenied, "server_public_key is required without TOFU"));
         }
@@ -85,12 +120,10 @@ impl<'a> ClientHandshake<'a> {
         let session_token = self.establish(&keys)?;
 
         if known.is_none() {
-            self.core.with_state(|s| s.trusted_server_key = Some(server_public_key));
-            if let Some(on_trusted) = &options.on_server_key_trusted {
-                let _ = catch_unwind(AssertUnwindSafe(|| on_trusted(&server_public_key)));
-            }
+            self.caller.with_state(|s| s.trusted_server_key = Some(server_public_key));
         }
-        Ok(HandshakeResult { session_token, server_public_key })
+        let trusted = known.is_none().then_some(server_public_key);
+        Ok((HandshakeResult { session_token, server_public_key }, trusted))
     }
 
     /// SESSION_INIT -> SESSION_CHALLENGE, with a proof of work first when the host asks for one.
@@ -109,14 +142,14 @@ impl<'a> ClientHandshake<'a> {
         let request = ControlMessage::new(ControlType::POW_REQUEST, ProtocolReason::NONE).to_packet();
         let reply = self.exchange(request, |p| is(p, ProtocolOpCode::POW_CHALLENGE))?;
         let challenge = ProofOfWorkChallenge::from_packet(&reply)?;
-        let connected = || self.core.check_connected(self.epoch);
-        let keep_going = || Instant::now() < self.deadline && connected().is_ok();
+        let wanted = || self.caller.check().and_then(|()| self.caller.check_connected(self.epoch));
+        let keep_going = || Instant::now() < self.deadline && wanted().is_ok();
         let Some(solution) = proof_of_work::solve_while(&challenge, keep_going) else {
-            connected()?;
+            wanted()?;
             return Err(timed_out());
         };
         // There is no reply; the next SESSION_INIT follows at once.
-        self.core.transmit(&self.core.stamp(challenge.to_proof_packet(solution)), Some(false), |_| {})
+        self.caller.transmit(&self.caller.stamp(challenge.to_proof_packet(solution)), Some(false))
     }
 
     fn init_packet(&self) -> Packet {
@@ -152,7 +185,7 @@ impl<'a> ClientHandshake<'a> {
     /// SESSION_PROOF -> SESSION_ESTABLISHED. The host switches keys when it reads the proof, so its reply is already
     /// encrypted under the new one.
     fn establish(&self, keys: &Keys) -> Result<u64> {
-        self.core.with_state(|s| s.install_key(keys.session.clone()));
+        self.caller.with_state(|s| s.install_key(keys.session.clone()));
         let confirm = || {
             let proof = schedule::client_proof(&keys.master, &keys.transcript);
             let packet = system_packet(ProtocolOpCode::SESSION_PROOF, priority::HIGH, proof);
@@ -163,7 +196,7 @@ impl<'a> ClientHandshake<'a> {
             Ok(u64::from_le_bytes(bytes_at(p, 32)))
         };
         let token = confirm();
-        self.core.with_state(|s| match &token {
+        self.caller.with_state(|s| match &token {
             Ok(token) => s.activate(*token),
             Err(_) => s.clear(),
         });
@@ -175,7 +208,7 @@ impl<'a> ClientHandshake<'a> {
         if left < Duration::from_millis(1) {
             return Err(timed_out());
         }
-        self.core.exchange(&self.core.stamp(packet), Exchange::plaintext(left, predicate))
+        self.caller.exchange(&self.caller.stamp(packet), Exchange::plaintext(left, predicate))
     }
 }
 

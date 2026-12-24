@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use crate::abstractions::networking::message::FromPacket;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
-use crate::sdk::transport::internal::core::Core;
+use crate::sdk::transport::cancel_token::Cancellation;
+use crate::sdk::transport::internal::caller::Caller;
 use crate::sdk::transport::internal::packet_routes::{call_filter, CancelHandle, Route};
 
 /// Pushed packets, queued until they are read. Read it from your own thread or game loop where a callback on the
@@ -12,6 +13,7 @@ use crate::sdk::transport::internal::packet_routes::{call_filter, CancelHandle, 
 /// Counterpart of ChannelExtensions.SubscribeChannel.
 pub struct PacketChannel<T = Packet> {
     route: Route,
+    _cancellation: Option<Cancellation>,
     messages: PhantomData<fn() -> T>,
 }
 
@@ -36,15 +38,21 @@ impl<T: FromPacket> PacketChannel<T> {
     }
 }
 
-pub fn channel<T>(core: &Core, opcode: Option<u16>, capacity: Option<usize>) -> PacketChannel<T> {
+pub fn channel<T>(caller: Caller, opcode: Option<u16>, capacity: Option<usize>) -> PacketChannel<T> {
     let accepts = move |p: &Packet| opcode.is_none_or(|o| o == p.opcode());
-    PacketChannel { route: core.routes.watch(capacity, accepts), messages: PhantomData }
+    let route = caller.routes.watch(capacity, accepts);
+    PacketChannel { _cancellation: caller.ends(&route), route, messages: PhantomData }
 }
 
 /// Waits for a pushed packet. Counterpart of ControlExtensions.AwaitPacketAsync.
-pub fn wait_for(core: &Core, matches: impl Fn(&Packet) -> bool + Send + 'static, timeout: Duration) -> Result<Packet> {
-    let route = core.routes.watch(None, move |p| call_filter(&matches, p));
-    if !core.is_connected() {
+pub fn wait_for(
+    caller: Caller,
+    matches: impl Fn(&Packet) -> bool + Send + 'static,
+    timeout: Duration,
+) -> Result<Packet> {
+    let route = caller.routes.watch(None, move |p| call_filter(&matches, p));
+    let _cancellation = caller.ends(&route);
+    if !caller.is_connected() {
         return Err(NalixError::new(StatusCode::Unavailable, "The session is not connected"));
     }
     route.receive(Instant::now().checked_add(timeout))

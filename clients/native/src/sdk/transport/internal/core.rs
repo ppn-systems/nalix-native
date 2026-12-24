@@ -1,10 +1,10 @@
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use super::connection::{Connection, ConnectionHandler};
+use super::connection::{Connection, ConnectionHandler, Queued};
 use super::event_dispatcher::{Event, EventDispatcher};
 use super::frame_transport::{self, FrameTransport};
 use super::packet_routes::PacketRoutes;
@@ -12,38 +12,75 @@ use super::pending_requests::{PendingRequests, Predicate};
 use super::socket::timed_out;
 use super::{keep_alive, reconnect, spawn};
 use crate::abstractions::networking::packets::{Packet, PacketHeader};
-use crate::abstractions::networking::protocols::ProtocolReason;
+use crate::abstractions::networking::protocols::{ControlType, ProtocolReason};
 use crate::abstractions::status::{NalixError, Result, StatusCode};
-use crate::codec::protocol_frames::Directive;
+use crate::codec::protocol_frames::{ControlMessage, Directive};
 use crate::codec::transforms::frame_pipeline::{self, Encryption};
 use crate::sdk::options::SessionOptions;
-use crate::sdk::transport::{ConnectivityState, SessionState};
+use crate::sdk::transport::cancel_token;
+use crate::sdk::transport::{CancelToken, ConnectivityState, SessionState};
 
 /// Bound of the closing handshake, the one Nalix hosts use.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bytes of payload up to which a caller that waits for the reply writes the request itself. That saves waking a thread;
+/// for larger requests the measured time was longer.
+const WRITE_NOW_LIMIT: usize = 16 * 1024;
+/// Stands for no limit where one is added to the clock.
+const A_YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 struct Link {
     id: u64,
     connection: Connection,
     authenticated: bool,
+    /// It is to be authenticated before it carries anything else. False for one that `connect` alone opened.
+    reserved: bool,
+    /// An authentication has begun on it. Hosts refuse a second one, and an answer to the first may still arrive.
+    spent: bool,
+    switch: Option<PendingSwitch>,
+}
+
+/// A switch of key or cipher that the server has not acknowledged, see [`Core::lock_to_send`].
+struct PendingSwitch {
+    sequence_id: u16,
+    /// When the wait for the acknowledgement ends.
+    until: Instant,
+}
+
+impl PendingSwitch {
+    fn is_acknowledged_by(&self, packet: &Packet) -> bool {
+        packet.header.sequence_id == self.sequence_id
+            && ControlMessage::from_packet(packet).is_some_and(|message| {
+                matches!(message.control_type, ControlType::SESSION_REKEY_ACK | ControlType::CIPHER_UPDATE_ACK)
+            })
+    }
 }
 
 struct Recovery {
     thread: Option<ThreadId>,
 }
 
+/// A thread that authenticates the session, see [`Core::take_turn`].
+struct Negotiation {
+    thread: ThreadId,
+    /// The one it began under, see [`Shared::epoch`].
+    epoch: u64,
+    /// Requests of other threads wait until it is over.
+    reserved: bool,
+}
+
 struct Shared {
     state: SessionState,
     connectivity: ConnectivityState,
     link: Option<Link>,
-    next_link: u64,
+    /// Whether a thread is opening the connection.
+    connecting: bool,
     /// Counts disconnect() calls: whatever began under an older epoch must not publish its result.
     epoch: u64,
     /// Set while auto-reconnect is at work.
     recovery: Option<Recovery>,
     /// Why the last recovery ended without success.
     recovery_error: Option<NalixError>,
-    negotiations: u32,
+    negotiation: Option<Negotiation>,
     /// The session was to be authenticated at some time. Outlives the key, which a failed handshake clears: a reconnect
     /// must not pass off a plaintext connection as recovered.
     requires_authentication: bool,
@@ -59,8 +96,48 @@ impl Shared {
         self.recovery.as_ref().is_some_and(|r| r.thread != Some(std::thread::current().id()))
     }
 
+    fn is_negotiating_elsewhere(&self) -> bool {
+        self.negotiation.as_ref().is_some_and(|n| n.thread != std::thread::current().id())
+    }
+
+    /// Whether disconnect() has ended the authentication the caller is at. What that still sends would go to the next
+    /// connection.
+    fn is_over_for_caller(&self) -> bool {
+        self.negotiation.as_ref().is_some_and(|n| n.epoch != self.epoch) && !self.is_negotiating_elsewhere()
+    }
+
+    /// Whether a running authentication keeps the connection to itself.
+    fn is_reserved(&self) -> bool {
+        self.negotiation.as_ref().is_some_and(|n| n.reserved && n.epoch == self.epoch)
+    }
+
+    /// Whether requests of the caller have to wait until somebody else has authenticated the session.
+    fn is_held_back(&self) -> bool {
+        self.is_recovering_elsewhere()
+            || (self.is_reserved() && self.is_negotiating_elsewhere() && !self.is_authenticated())
+    }
+
+    /// Whether the caller must not use the connection because its authentication failed or is still to come.
+    fn is_closed_to_caller(&self) -> bool {
+        let unfinished = self.link.as_ref().is_some_and(|l| l.reserved && !l.authenticated);
+        unfinished && (self.negotiation.is_none() || self.is_negotiating_elsewhere())
+    }
+
     fn is_authenticated(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.authenticated)
+    }
+
+    /// Until when encrypted frames have to wait for a switch of key or cipher, if they do.
+    fn switch_ends(&self) -> Option<Instant> {
+        self.link.as_ref()?.switch.as_ref().map(|s| s.until).filter(|until| *until > Instant::now())
+    }
+
+    /// Makes the switch that the request with this sequence id, the last frame so far, asked the server for.
+    fn begin_switch(&mut self, sequence_id: u16, timeout: Duration, switch: impl FnOnce(&mut SessionState)) {
+        switch(&mut self.state);
+        if let Some(link) = &mut self.link {
+            link.switch = Some(PendingSwitch { sequence_id, until: Instant::now() + timeout.min(A_YEAR) });
+        }
     }
 }
 
@@ -75,23 +152,36 @@ impl Signal {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until `keep_waiting` is false or `timeout` passed. Returns whether it still held at the end.
-    fn wait_while(&self, timeout: Option<Duration>, mut keep_waiting: impl FnMut(&Shared) -> bool) -> bool {
+    /// Waits until `keep_waiting` is false, `timeout` passed or `cancel` is cancelled. Also returns whether it still held
+    /// at the end.
+    fn wait_while(
+        self: &Arc<Self>,
+        timeout: Option<Duration>,
+        cancel: Option<&CancelToken>,
+        mut keep_waiting: impl FnMut(&Shared) -> bool,
+    ) -> (MutexGuard<'_, Shared>, bool) {
+        let _wakes = cancel.map(|token| {
+            let signal = self.clone();
+            token.on_cancel(move || signal.notify())
+        });
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         let mut shared = self.lock();
         while keep_waiting(&shared) {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return (shared, true);
+            }
             shared = match deadline {
                 None => self.changed.wait(shared).unwrap_or_else(|e| e.into_inner()),
                 Some(deadline) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return true;
+                        return (shared, true);
                     }
                     self.changed.wait_timeout(shared, left).unwrap_or_else(|e| e.into_inner()).0
                 }
             };
         }
-        false
+        (shared, false)
     }
 
     fn notify(&self) {
@@ -100,13 +190,13 @@ impl Signal {
     }
 
     /// Sleeps for `duration`; returns false early when connection `link` is gone.
-    pub fn sleep_while_linked(&self, link: u64, duration: Duration) -> bool {
-        self.wait_while(Some(duration), |s| s.link.as_ref().is_some_and(|l| l.id == link))
+    pub fn sleep_while_linked(self: &Arc<Self>, link: u64, duration: Duration) -> bool {
+        self.wait_while(Some(duration), None, |s| s.link.as_ref().is_some_and(|l| l.id == link)).1
     }
 
-    /// Sleeps for `duration`; returns false early when the session was disconnected.
-    pub fn sleep_while_epoch(&self, epoch: u64, duration: Duration) -> bool {
-        self.wait_while(Some(duration), |s| s.epoch == epoch)
+    /// Sleeps for `duration` or until `cancel` is cancelled; returns false early when the session was disconnected.
+    pub fn sleep_while_epoch(self: &Arc<Self>, epoch: u64, duration: Duration, cancel: Option<&CancelToken>) -> bool {
+        self.wait_while(Some(duration), cancel, |s| s.epoch == epoch).1
     }
 }
 
@@ -123,8 +213,9 @@ pub struct Core {
     pub routes: Arc<PacketRoutes>,
     pending: PendingRequests,
     signal: Arc<Signal>,
-    connecting: Mutex<()>,
     next_sequence: AtomicU16,
+    /// The id of the newest connection; they count from 1.
+    newest_link: AtomicU64,
     this: Weak<Core>,
 }
 
@@ -135,11 +226,11 @@ impl Core {
             state,
             connectivity: ConnectivityState::Idle,
             link: None,
-            next_link: 1,
+            connecting: false,
             epoch: 0,
             recovery: None,
             recovery_error: None,
-            negotiations: 0,
+            negotiation: None,
             requires_authentication: false,
             replacements: 0,
             unreported_loss: None,
@@ -151,8 +242,8 @@ impl Core {
             routes: Arc::default(),
             pending: PendingRequests::default(),
             signal: Arc::new(Signal { shared: Mutex::new(shared), changed: Condvar::new() }),
-            connecting: Mutex::new(()),
             next_sequence: AtomicU16::new(0),
+            newest_link: AtomicU64::new(0),
             this: this.clone(),
         }))
     }
@@ -191,14 +282,10 @@ impl Core {
         }
     }
 
-    pub fn current_link(&self) -> Option<u64> {
-        self.lock().link.as_ref().map(|l| l.id)
-    }
-
     /// Whether a handshake or resume is running or, during a recovery, still to come.
     pub fn is_authenticating(&self) -> bool {
         let shared = self.lock();
-        shared.negotiations > 0 || (shared.recovery.is_some() && !shared.is_authenticated())
+        shared.negotiation.is_some() || (shared.recovery.is_some() && !shared.is_authenticated())
     }
 
     fn set_connectivity(&self, shared: &mut Shared, connectivity: ConnectivityState) {
@@ -212,43 +299,47 @@ impl Core {
     // ---- Connection --------------------------------------------------------------------------------------------------
 
     /// Opens the transport unless it is open. `epoch` is set by auto-reconnect: the attempt is void in another epoch.
-    pub fn connect(&self, epoch: Option<u64>) -> Result<()> {
+    pub fn connect(&self, epoch: Option<u64>, cancel: Option<&CancelToken>) -> Result<()> {
         let (started, recovering) = {
             let shared = self.lock();
             (epoch.unwrap_or(shared.epoch), epoch.is_none() && shared.is_recovering_elsewhere())
         };
         if recovering {
-            return self.wait_until_ready(Some(self.options.connect_timeout));
+            return self.wait_until_ready(Some(self.options.connect_timeout), cancel);
         }
-        let _one_at_a_time = self.connecting.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled = || {
+        let disconnected = || {
             NalixError::new(StatusCode::Cancelled, "Disconnected while connecting")
                 .with_reason(ProtocolReason::CANCELLED)
         };
 
         {
-            let mut shared = self.lock();
+            // One at a time; the others then find the connection open.
+            let (mut shared, _) = self.signal.wait_while(None, cancel, |s| s.epoch == started && s.connecting);
             if shared.epoch != started {
-                return Err(cancelled());
+                return Err(disconnected());
             }
+            cancel_token::check(cancel)?;
             if shared.link.is_some() {
                 return Ok(());
             }
+            shared.connecting = true;
             self.set_connectivity(&mut shared, ConnectivityState::Connecting);
         }
-        let transport = self.open_transport(started);
+        let transport = self.open_transport(started, cancel);
 
         let mut shared = self.lock();
+        shared.connecting = false;
+        self.signal.changed.notify_all();
         if shared.epoch != started {
-            return Err(cancelled());
+            return Err(disconnected());
         }
-        let id = shared.next_link;
-        shared.next_link += 1;
+        let id = self.newest_link.fetch_add(1, Ordering::SeqCst) + 1;
         let handler = Box::new(LinkHandler { core: self.this.clone(), link: id });
         // The I/O thread may deliver a frame at once; it waits for this lock and then finds its link in place.
         match transport.and_then(|t| Connection::start(t, handler)) {
             Ok(connection) => {
-                shared.link = Some(Link { id, connection, authenticated: false });
+                let reserved = shared.is_reserved();
+                shared.link = Some(Link { id, connection, authenticated: false, reserved, spent: false, switch: None });
                 self.set_connectivity(&mut shared, ConnectivityState::Ready);
             }
             Err(error) => {
@@ -261,8 +352,9 @@ impl Core {
     }
 
     /// Opens the transport on a thread of its own, because neither a name lookup nor the blocking handshakes can be
-    /// interrupted. The caller stops waiting when the epoch changes; the thread then drops what it opened.
-    fn open_transport(&self, epoch: u64) -> Result<Box<dyn FrameTransport>> {
+    /// interrupted. The caller stops waiting when the epoch changes or it is cancelled; the thread then drops what it
+    /// opened.
+    fn open_transport(&self, epoch: u64, cancel: Option<&CancelToken>) -> Result<Box<dyn FrameTransport>> {
         let mut options = self.options.clone();
         options
             .extra_root_certificates
@@ -279,10 +371,11 @@ impl Core {
             signal.notify();
         })?;
         let mut transport = None;
-        self.signal.wait_while(Some(timeout), |shared| {
+        drop(self.signal.wait_while(Some(timeout), cancel, |shared| {
             transport = transport.take().or_else(|| opened.try_recv().ok());
             shared.epoch == epoch && transport.is_none()
-        });
+        }));
+        cancel_token::check(cancel)?;
         transport.unwrap_or_else(|| Err(timed_out()))
     }
 
@@ -315,19 +408,19 @@ impl Core {
         LinkReplacement(self)
     }
 
-    /// Replaces the connection after the server rejected a resume, without the effects of an intentional disconnect.
-    pub fn reopen(&self, epoch: u64) -> Result<()> {
+    /// Replaces a connection that cannot be authenticated any more, without the effects of an intentional disconnect.
+    pub fn reopen(&self, epoch: u64, cancel: Option<&CancelToken>) -> Result<()> {
         let link = {
             let mut shared = self.lock();
             let link = if shared.epoch == epoch { shared.link.take() } else { None };
             if link.is_some() {
-                let error = NalixError::new(StatusCode::Unavailable, "The session was not resumed");
+                let error = NalixError::new(StatusCode::Unavailable, "The connection was not authenticated");
                 shared.unreported_loss = Some(error.with_reason(ProtocolReason::NETWORK_ERROR));
             }
             link
         };
         drop(link);
-        self.connect(Some(epoch))
+        self.connect(Some(epoch), cancel)
     }
 
     /// Connection `link` ended without being asked to.
@@ -374,9 +467,13 @@ impl Core {
         self.routes.fail_all(error);
     }
 
-    /// Drops the connection of a failed reconnect attempt.
-    pub fn drop_link(&self, error: &NalixError) {
-        if let Some(id) = self.current_link() {
+    /// Drops the connection of a failed reconnect attempt, but not one that was opened after a disconnect().
+    pub fn drop_link(&self, epoch: u64, error: &NalixError) {
+        let id = {
+            let shared = self.lock();
+            shared.link.as_ref().filter(|_| shared.epoch == epoch).map(|l| l.id)
+        };
+        if let Some(id) = id {
             self.on_lost(id, error.clone());
         }
     }
@@ -413,11 +510,12 @@ impl Core {
         }
     }
 
-    /// Waits for a running auto-reconnect, then reports whether the session is connected.
-    pub fn wait_until_ready(&self, timeout: Option<Duration>) -> Result<()> {
+    /// Waits until requests of the caller may be sent, that is for a running auto-reconnect or authentication, then
+    /// reports whether the session is connected.
+    pub fn wait_until_ready(&self, timeout: Option<Duration>, cancel: Option<&CancelToken>) -> Result<()> {
         let epoch = self.epoch();
-        let timed_out = self.signal.wait_while(timeout, |s| s.epoch == epoch && s.is_recovering_elsewhere());
-        let shared = self.lock();
+        let (shared, timed_out) = self.signal.wait_while(timeout, cancel, |s| s.epoch == epoch && s.is_held_back());
+        cancel_token::check(cancel)?;
         if shared.epoch != epoch {
             return Err(disconnected());
         }
@@ -425,6 +523,7 @@ impl Core {
             return Err(NalixError::new(StatusCode::Unavailable, "The session did not reconnect in time"));
         }
         match (&shared.link, &shared.recovery_error) {
+            (Some(_), _) if shared.is_closed_to_caller() => Err(not_authenticated()),
             (Some(_), _) => Ok(()),
             (None, Some(error)) => Err(error.clone()),
             (None, None) => Err(not_connected()),
@@ -437,9 +536,19 @@ impl Core {
         self.lock().is_authenticated()
     }
 
-    /// From now on a reconnect has to authenticate.
-    pub fn require_authentication(&self) {
-        self.lock().requires_authentication = true;
+    /// An authentication begins on the connection whose id this returns. From now on a reconnect has to authenticate.
+    pub fn begin_authentication(&self) -> Option<u64> {
+        let mut shared = self.lock();
+        shared.requires_authentication = true;
+        shared.link.as_mut().map(|link| {
+            link.spent = true;
+            link.id
+        })
+    }
+
+    /// Whether an earlier authentication on the connection failed or was cancelled.
+    pub fn is_spent(&self) -> bool {
+        self.lock().link.as_ref().is_some_and(|l| l.spent && !l.authenticated)
     }
 
     pub fn requires_authentication(&self) -> bool {
@@ -447,13 +556,34 @@ impl Core {
         shared.requires_authentication || shared.state.can_resume() || shared.state.is_encrypted()
     }
 
-    /// Runs a handshake or resume; keep-alive pings pause meanwhile.
-    pub fn negotiate<T>(&self, exchange: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.require_authentication();
-        self.lock().negotiations += 1;
-        let result = exchange();
-        self.lock().negotiations -= 1;
-        result
+    /// Waits until no other thread authenticates the session, then keeps others from it until the result is dropped, for
+    /// exchanges of two threads would mix. Keep-alive pings pause meanwhile.
+    ///
+    /// With `reserve`, requests of other threads wait too, and it first lets a running recovery finish: that needs a turn
+    /// itself. Whoever has a turn therefore must neither wait for a recovery nor call the application.
+    pub fn take_turn(
+        &self,
+        epoch: u64,
+        timeout: Option<Duration>,
+        reserve: bool,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Turn<'_>> {
+        let (mut shared, timed_out) = self.signal.wait_while(timeout, cancel, |s| {
+            s.epoch == epoch && (s.is_negotiating_elsewhere() || (reserve && s.is_recovering_elsewhere()))
+        });
+        cancel_token::check(cancel)?;
+        if shared.epoch != epoch {
+            return Err(disconnected());
+        }
+        if timed_out {
+            return Err(NalixError::new(StatusCode::Unavailable, "Another thread is still authenticating the session"));
+        }
+        shared.negotiation = Some(Negotiation { thread: std::thread::current().id(), epoch, reserved: reserve });
+        shared.requires_authentication |= reserve;
+        if let Some(link) = &mut shared.link {
+            link.reserved |= reserve;
+        }
+        Ok(Turn(self))
     }
 
     /// Connection `link` is authenticated. During a recovery the event waits for the hooks.
@@ -486,27 +616,51 @@ impl Core {
         packet
     }
 
-    /// Encodes and queues a frame, then applies `after` to the session state before any later frame is encoded.
-    pub fn transmit(
-        &self,
-        packet: &Packet,
-        encrypt: Option<bool>,
-        after: impl FnOnce(&mut SessionState),
-    ) -> Result<()> {
-        self.queue(packet, encrypt, false, after)
+    /// Encodes and queues a frame.
+    pub fn transmit(&self, packet: &Packet, encrypt: Option<bool>, cancel: Option<&CancelToken>) -> Result<()> {
+        let mut shared = self.lock_to_send(encrypt, None, cancel)?;
+        let queued = self.queue(&mut shared, packet, encrypt, false)?;
+        drop(shared);
+        queued.hand_over();
+        Ok(())
     }
 
-    fn queue(
+    /// Hosts make a switch of key or cipher when they get to the request, not when they read it, and cannot decrypt what
+    /// arrives in between. So encrypted frames wait here until it is acknowledged, but not longer than `timeout`.
+    fn lock_to_send(
         &self,
-        packet: &Packet,
         encrypt: Option<bool>,
-        keep_alive: bool,
-        after: impl FnOnce(&mut SessionState),
-    ) -> Result<()> {
-        let mut guard = self.lock();
-        let shared = &mut *guard;
-        if shared.is_recovering_elsewhere() && !(keep_alive && shared.is_authenticated()) {
+        timeout: Option<Duration>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<MutexGuard<'_, Shared>> {
+        let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
+        let mut shared = self.lock();
+        let epoch = shared.epoch;
+        while let Some(ends) = shared.switch_ends().filter(|_| encrypt != Some(false)) {
+            drop(shared);
+            let left = deadline.map_or(ends, |d| d.min(ends)).saturating_duration_since(Instant::now());
+            shared = self.signal.wait_while(Some(left), cancel, |s| s.switch_ends().is_some()).0;
+            cancel_token::check(cancel)?;
+            if shared.epoch != epoch {
+                return Err(disconnected());
+            }
+            if deadline.is_some_and(|d| d <= Instant::now()) && shared.switch_ends().is_some() {
+                let text = "The server has not acknowledged the new key or cipher in time";
+                return Err(NalixError::new(StatusCode::DeadlineExceeded, text));
+            }
+        }
+        Ok(shared)
+    }
+
+    fn queue(&self, shared: &mut Shared, packet: &Packet, encrypt: Option<bool>, keep_alive: bool) -> Result<Queued> {
+        if shared.is_over_for_caller() {
+            return Err(disconnected());
+        }
+        if shared.is_held_back() && !(keep_alive && shared.is_authenticated()) {
             return Err(not_connected()); // not authenticated yet, or not logged in
+        }
+        if shared.is_closed_to_caller() && !keep_alive {
+            return Err(not_authenticated());
         }
         let link = shared.link.as_ref().ok_or_else(not_connected)?;
         let state = &mut shared.state;
@@ -524,28 +678,44 @@ impl Core {
             let text = format!("Frame of {} bytes exceeds max_message_size", bytes.len());
             return Err(NalixError::new(StatusCode::ResourceExhausted, text));
         }
-        link.connection.send(bytes)?;
-        after(state);
-        Ok(())
+        link.connection.send(bytes)
     }
 
     /// One attempt of a request.
-    pub fn exchange(&self, packet: &Packet, options: Exchange) -> Result<Packet> {
-        let reply = self.pending.register(packet.header.sequence_id, packet.header.opcode, options.predicate);
-        self.queue(packet, options.encrypt, options.keep_alive, options.after_send)?;
+    pub fn exchange(&self, packet: &Packet, options: Exchange, cancel: Option<&CancelToken>) -> Result<Packet> {
+        let link = self.newest_link.load(Ordering::SeqCst);
+        let reply = self.pending.register(link, packet.header.sequence_id, packet.header.opcode, options.predicate);
+        let _wakes = cancel.map(|token| token.on_cancel(reply.canceller()));
+        cancel_token::check(cancel)?;
+        let mut shared = self.lock_to_send(options.encrypt, Some(options.timeout), cancel)?;
+        let queued = self.queue(&mut shared, packet, options.encrypt, options.keep_alive)?;
+        if let Some(switch) = options.switch {
+            shared.begin_switch(packet.header.sequence_id, options.timeout, switch);
+        }
+        drop(shared);
+        if packet.payload.len() <= WRITE_NOW_LIMIT {
+            queued.write_now();
+        } else {
+            queued.hand_over();
+        }
         reply.wait(options.timeout)
     }
 
     fn on_frame(&self, link: u64, bytes: &[u8]) {
         let decoded = {
             let mut guard = self.lock();
-            if guard.link.as_ref().is_none_or(|l| l.id != link) {
-                return;
+            let shared = &mut *guard;
+            let Some(link) = shared.link.as_mut().filter(|l| l.id == link) else { return };
+            let decoded = decode(&mut shared.state, bytes);
+            if link.switch.as_ref().is_some_and(|s| decoded.as_ref().is_ok_and(|p| s.is_acknowledged_by(p))) {
+                link.switch = None;
+                shared.state.suite_unconfirmed = false;
+                self.signal.changed.notify_all();
             }
-            decode(&mut guard.state, bytes)
+            decoded
         };
         match decoded {
-            Ok(packet) => self.route(packet),
+            Ok(packet) => self.route(link, packet),
             Err(dropped) => {
                 if let Some(sequence_id) = dropped.answers {
                     // The caller learns why its reply was unusable instead of running into the timeout.
@@ -557,7 +727,7 @@ impl Core {
         }
     }
 
-    fn route(&self, packet: Packet) {
+    fn route(&self, link: u64, packet: Packet) {
         if Directive::is_directive(&packet) {
             if let Ok(directive) = Directive::from_packet(&packet) {
                 let refuses = |opcode| directive.rejects(opcode);
@@ -569,7 +739,7 @@ impl Core {
                 }
             }
         }
-        if let Some(packet) = self.pending.resolve(packet).err().and_then(|p| self.routes.deliver(p)) {
+        if let Some(packet) = self.pending.resolve(link, packet).err().and_then(|p| self.routes.deliver(p)) {
             self.events.emit(Event::Packet(packet));
         }
     }
@@ -585,6 +755,16 @@ impl Drop for Core {
         }
         // Channels and streams may outlive the session; they must not wait for it for ever.
         self.routes.fail_all(&disconnected());
+    }
+}
+
+/// See [`Core::take_turn`].
+pub struct Turn<'a>(&'a Core);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.lock().negotiation = None;
+        self.0.signal.changed.notify_all();
     }
 }
 
@@ -642,19 +822,23 @@ fn decode(state: &mut SessionState, bytes: &[u8]) -> std::result::Result<Packet,
     Ok(packet)
 }
 
+/// Changes the session to another key or cipher.
+type Switch = Box<dyn FnOnce(&mut SessionState)>;
+
 /// Parameters of [`Core::exchange`].
 pub struct Exchange {
     pub timeout: Duration,
     pub encrypt: Option<bool>,
     pub predicate: Option<Predicate>,
-    pub after_send: Box<dyn FnOnce(&mut SessionState)>,
+    /// For a request to switch key or cipher: makes the switch before any later frame is encoded.
+    pub switch: Option<Switch>,
     /// A keep-alive ping also passes while the hooks of a reconnect run.
     pub keep_alive: bool,
 }
 
 impl Exchange {
     pub fn new(timeout: Duration) -> Self {
-        Self { timeout, encrypt: None, predicate: None, after_send: Box::new(|_| {}), keep_alive: false }
+        Self { timeout, encrypt: None, predicate: None, switch: None, keep_alive: false }
     }
 
     /// A plaintext protocol exchange answered by the first packet `predicate` accepts.
@@ -669,6 +853,10 @@ pub fn disconnected() -> NalixError {
 
 fn not_connected() -> NalixError {
     NalixError::new(StatusCode::Unavailable, "The session is not connected")
+}
+
+fn not_authenticated() -> NalixError {
+    NalixError::new(StatusCode::Unavailable, "The connection is not authenticated")
 }
 
 struct LinkHandler {
@@ -687,5 +875,49 @@ impl ConnectionHandler for LinkHandler {
         if let Some(core) = self.core.upgrade() {
             core.on_lost(self.link, error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_recovery_leaves_the_connection_after_a_disconnect_alone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let options = SessionOptions::new(format!("tcp://{}", listener.local_addr().unwrap()));
+        let core = Core::new(options, SessionState::default()).unwrap();
+        let recovering = core.epoch();
+        core.disconnect();
+        core.connect(None, None).unwrap();
+        core.drop_link(recovering, &not_connected());
+        assert!(core.is_connected());
+        core.drop_link(core.epoch(), &not_connected());
+        assert!(!core.is_connected());
+    }
+
+    /// Its thread may be delivering a packet at the moment the connection is replaced.
+    #[test]
+    fn a_connection_that_was_replaced_answers_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let options = SessionOptions::new(format!("tcp://{}", listener.local_addr().unwrap()));
+        let core = Core::new(options, SessionState::default()).unwrap();
+        core.connect(None, None).unwrap();
+        core.reopen(core.epoch(), None).unwrap();
+        let (_, mut peer) = (listener.accept().unwrap(), listener.accept().unwrap().0);
+        let reply = std::thread::scope(|scope| {
+            let request = scope.spawn(|| {
+                let any = Exchange::plaintext(Duration::from_secs(5), |p| p.opcode() == 2);
+                core.exchange(&Packet::new(1, b"").with_sequence_id(1), any, None)
+            });
+            peer.read_exact(&mut [0; 8]).unwrap();
+            core.route(1, Packet::new(2, b"of the first connection"));
+            core.route(2, Packet::new(2, b"of the second"));
+            request.join().unwrap()
+        });
+        assert_eq!(reply.unwrap().payload, b"of the second");
     }
 }

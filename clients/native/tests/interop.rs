@@ -1,6 +1,7 @@
 //! Runs against a real Nalix host: `tests/with-interop-host.sh cargo test --test interop`. Without
 //! NALIX_INTEROP_TCP / NALIX_INTEROP_WS there is nothing to test and it passes.
 
+use std::thread;
 use std::time::Duration;
 
 use nalix::environment::random::secure_random;
@@ -58,6 +59,29 @@ fn typed(session: &Session) {
     assert!(stream.map(|i| i.unwrap().value).eq(0..50));
 }
 
+/// Hosts take one handshake on a connection, so whoever connects again after a cancelled one needs a new connection.
+fn cancelled_connects(url: &str) {
+    let mut options = SessionOptions::new(url);
+    options.resume_enabled = false;
+    let mut cancelled = 0;
+    for i in 0..40 {
+        let session = Session::new(options.clone()).unwrap();
+        let token = CancelToken::new();
+        let first = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_micros(i * 100));
+                token.cancel();
+            });
+            session.with_cancel(&token).connect_with_resume()
+        });
+        cancelled += u32::from(first.is_err());
+        session.connect_with_resume().unwrap_or_else(|e| panic!("connect after attempt {i}, {first:?}: {e}"));
+        echo(&session, b"after all");
+        session.disconnect();
+    }
+    assert!(cancelled > 0);
+}
+
 fn exercise(url: &str) {
     let mut options = SessionOptions::new(url);
     options.compression_threshold = Some(1);
@@ -91,6 +115,27 @@ fn exercise(url: &str) {
     assert_eq!(next.connect_with_resume().unwrap(), ConnectOutcome { resumed: true, reason: ProtocolReason::NONE });
     echo(&next, b"resumed");
     next.disconnect_gracefully(ProtocolReason::NONE);
+
+    cancelled_connects(url);
+    switches_under_load(url);
+}
+
+/// Hosts switch key or cipher a little later than they read the request and lose what arrives in between.
+fn switches_under_load(url: &str) {
+    let session = Session::new(SessionOptions::new(url)).unwrap();
+    session.connect_with_resume().unwrap();
+    let switch = || {
+        for suite in [CipherSuiteType::SALSA20_POLY1305, CipherSuiteType::CHACHA20_POLY1305].repeat(10) {
+            session.rekey(WAIT).unwrap();
+            session.update_cipher(suite, WAIT).unwrap();
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| (0..500).for_each(|_| echo(&session, b"meanwhile")));
+        scope.spawn(switch);
+        switch();
+    });
+    session.disconnect();
 }
 
 #[test]

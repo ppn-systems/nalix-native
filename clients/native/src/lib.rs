@@ -34,8 +34,8 @@ pub use abstractions::security::CipherSuiteType;
 pub use abstractions::status::{NalixError, Result, StatusCode, StatusDetails};
 pub use sdk::options::{CollectOptions, RequestOptions, SessionOptions, StreamOptions};
 pub use sdk::transport::{
-    CancelHandle, ConnectOutcome, ConnectivityState, HandshakeResult, PacketChannel, PacketStream, Session,
-    SessionState, StreamPart, Subscription, TimeSyncResult,
+    CancelHandle, CancelToken, ConnectOutcome, ConnectivityState, HandshakeResult, PacketChannel, PacketStream,
+    Session, SessionState, StreamPart, Subscription, TimeSyncResult,
 };
 
 /// The Nalix release whose wire protocol this crate implements.

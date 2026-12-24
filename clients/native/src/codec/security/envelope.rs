@@ -25,19 +25,41 @@ pub fn seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
+    let mut envelope = Vec::with_capacity(sealed_size(plaintext.len()));
+    seal_into(&mut envelope, key, suite_type, sequence, aad, plaintext)?;
+    Ok(envelope)
+}
+
+/// The most an envelope around `plaintext_size` bytes takes.
+pub(crate) fn sealed_size(plaintext_size: usize) -> usize {
+    ENVELOPE_HEADER_SIZE + MAX_NONCE_SIZE + plaintext_size + TAG_SIZE
+}
+
+/// [`seal`], appended to `out`.
+pub(crate) fn seal_into(
+    out: &mut Vec<u8>,
+    key: &[u8; KEY_SIZE],
+    suite_type: CipherSuiteType,
+    sequence: u32,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<()> {
     let suite = suite(suite_type)?;
     let nonce_size = suite.nonce_size();
-    let nonce = secure_random::<MAX_NONCE_SIZE>()?;
+    let nonce = &secure_random::<MAX_NONCE_SIZE>()?[..nonce_size];
 
-    let mut envelope = Vec::with_capacity(ENVELOPE_HEADER_SIZE + nonce_size + plaintext.len() + TAG_SIZE);
-    envelope.extend_from_slice(&MAGIC);
-    envelope.extend_from_slice(&[VERSION, suite_type.0, 0, nonce_size as u8]);
-    envelope.extend_from_slice(&sequence.to_le_bytes());
-    envelope.extend_from_slice(&nonce[..nonce_size]);
+    let start = out.len();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, suite_type.0, 0, nonce_size as u8]);
+    out.extend_from_slice(&sequence.to_le_bytes());
+    out.extend_from_slice(nonce);
+    let aad = [&out[start..], aad].concat();
 
-    let sealed = suite.seal(key, &nonce[..nonce_size], &[&envelope, aad].concat(), plaintext);
-    envelope.extend_from_slice(&sealed);
-    Ok(envelope)
+    let start = out.len();
+    out.extend_from_slice(plaintext);
+    let tag = suite.seal_in_place(key, nonce, &aad, &mut out[start..]);
+    out.extend_from_slice(&tag);
+    Ok(())
 }
 
 /// Opens an envelope made by [`seal`] with the same `aad`. The suite is read from the header.

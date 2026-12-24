@@ -146,14 +146,24 @@ void nalix_session_destroy(nalix_session_t* session);
  */
 nalix_status_t nalix_session_add_root_certificate(nalix_session_t* session, const uint8_t* certificate, size_t size);
 
-/* Connects and authenticates: resumes the session when there is one, otherwise runs the handshake. */
+/*
+ * Connects and authenticates: resumes the session when there is one, otherwise runs the handshake. resumed may be NULL;
+ * it receives false after a handshake, when the server does not know who you are.
+ *
+ * Requests of other threads wait meanwhile. When several threads call it, one authenticates, and to the others the
+ * session counts as resumed. After it failed, requests fail until the session is authenticated: call it again, or
+ * nalix_session_disconnect() to give up.
+ */
 nalix_status_t nalix_session_connect_with_resume(nalix_session_t* session, bool* resumed);
 
 /* The two steps separately. server_public_key receives 32 bytes, or is NULL. */
 nalix_status_t nalix_session_connect(nalix_session_t* session);
 nalix_status_t nalix_session_handshake(nalix_session_t* session, uint8_t* server_public_key);
 
-/* Waits for a running auto-reconnect, then reports whether the session is connected. 0 waits without limit. */
+/*
+ * Waits for a running auto-reconnect or nalix_session_connect_with_resume(), then reports whether requests can be sent. 0
+ * waits without limit.
+ */
 nalix_status_t nalix_session_wait_until_ready(nalix_session_t* session, uint32_t timeout_ms);
 
 /*
@@ -186,6 +196,19 @@ nalix_status_t nalix_session_send_with(nalix_session_t* session, uint16_t opcode
 nalix_status_t nalix_session_request(nalix_session_t* session, uint16_t opcode, const uint8_t* payload,
                                      size_t payload_len, uint32_t timeout_ms, nalix_packet_t* reply);
 
+/*
+ * Ends requests from another thread: pass it in the options of a request, and nalix_cancel_token_cancel() makes that
+ * return NALIX_CANCELLED at once, also while it pauses before a retry or waits for a reconnect. The session and its other
+ * calls go on. A token can serve several requests. It stays cancelled, so take a new one for the next request.
+ *
+ * It may be destroyed when no call uses it any more. Do not cancel from a signal handler. A stream or channel is ended
+ * by nalix_stream_cancel(), and a connect by nalix_session_disconnect().
+ */
+typedef struct nalix_cancel_token nalix_cancel_token_t;
+nalix_status_t nalix_cancel_token_create(nalix_cancel_token_t** out);
+void nalix_cancel_token_cancel(nalix_cancel_token_t* token);
+void nalix_cancel_token_destroy(nalix_cancel_token_t* token);
+
 /* Zero it and set struct_size: 0 stands for the default of each member. */
 typedef struct nalix_request_options {
     size_t struct_size;          /* sizeof(nalix_request_options_t) */
@@ -196,6 +219,7 @@ typedef struct nalix_request_options {
     uint32_t deadline_ms;        /* for all attempts and waits together; 0: none */
     int32_t encrypt;             /* nalix_encrypt */
     bool retry_on_rejection;     /* also retry when the server rejects the request and advises to */
+    const nalix_cancel_token_t* cancel; /* ends the request from another thread; may be NULL */
 } nalix_request_options_t;
 
 /* options may be NULL. */
@@ -249,6 +273,10 @@ nalix_status_t nalix_session_channel(nalix_session_t* session, uint32_t opcode, 
 nalix_status_t nalix_session_ping(nalix_session_t* session, uint32_t timeout_ms, uint64_t* round_trip_us);
 /* offset_ms: how far the server clock is ahead. */
 nalix_status_t nalix_session_sync_time(nalix_session_t* session, uint32_t timeout_ms, double* offset_ms);
+/*
+ * Move to a new session key or to another cipher, NALIX_CIPHER_... What other threads send waits until the server has done
+ * the same.
+ */
 nalix_status_t nalix_session_rekey(nalix_session_t* session, uint32_t timeout_ms);
 nalix_status_t nalix_session_update_cipher(nalix_session_t* session, uint8_t suite, uint32_t timeout_ms);
 

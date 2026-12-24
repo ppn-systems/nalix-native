@@ -26,6 +26,9 @@ pub struct SessionState {
     pub(crate) session_token: u64,
     pub(crate) encryption_enabled: bool,
     pub(crate) suite: CipherSuiteType,
+    /// The server has not acknowledged `suite` yet. A resume proves the key only, so afterwards the two sides might use
+    /// different ciphers.
+    pub(crate) suite_unconfirmed: bool,
     pub(crate) trusted_server_key: Option<[u8; 32]>,
     pub(crate) send_sequence: SequenceCounter,
     pub(crate) receive_sequence: SequenceCounter,
@@ -41,6 +44,7 @@ impl Default for SessionState {
             session_token: 0,
             encryption_enabled: false,
             suite: CipherSuiteType::CHACHA20_POLY1305,
+            suite_unconfirmed: false,
             trusted_server_key: None,
             send_sequence: SequenceCounter::default(),
             receive_sequence: SequenceCounter::default(),
@@ -67,9 +71,9 @@ impl SessionState {
         self.trusted_server_key.as_ref()
     }
 
-    /// Whether there is a token and a key to resume with.
+    /// Whether there is a token and a key to resume with, and no doubt about the cipher.
     pub fn can_resume(&self) -> bool {
-        self.session_token != 0 && self.secret.is_some()
+        self.session_token != 0 && self.secret.is_some() && !self.suite_unconfirmed
     }
 
     /// Installs a freshly negotiated key. Encryption starts with [`activate`](Self::activate).

@@ -11,7 +11,7 @@ use crate::abstractions::networking::protocols::ProtocolReason;
 use crate::abstractions::security::CipherSuiteType;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::options::RequestOptions;
-use crate::sdk::transport::Session;
+use crate::sdk::transport::{CancelToken, Session};
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -29,7 +29,6 @@ pub type ReconnectCallback = unsafe extern "C" fn(session: *const NalixSession, 
 
 /// `nalix_request_options_t`. New members go to the end.
 #[repr(C)]
-#[derive(Default)]
 pub struct NalixRequestOptions {
     pub struct_size: usize,
     pub timeout_ms: u32,
@@ -39,21 +38,42 @@ pub struct NalixRequestOptions {
     pub deadline_ms: u32,
     pub encrypt: i32,
     pub retry_on_rejection: bool,
+    pub cancel: *const NalixCancelToken,
 }
 
-/// Size of the struct in 0.4.0, whose last member was `retry_on_rejection`.
+impl Default for NalixRequestOptions {
+    fn default() -> Self {
+        Self {
+            struct_size: 0,
+            timeout_ms: 0,
+            retry_count: 0,
+            retry_delay_ms: 0,
+            max_retry_after_ms: 0,
+            deadline_ms: 0,
+            encrypt: 0,
+            retry_on_rejection: false,
+            cancel: std::ptr::null(),
+        }
+    }
+}
+
+/// `nalix_cancel_token_t`
+pub struct NalixCancelToken(CancelToken);
+
+/// Size of the struct without `cancel`, the first member that is optional.
 const REQUEST_OPTIONS_V1_SIZE: usize =
     (offset_of!(NalixRequestOptions, retry_on_rejection) + 1).next_multiple_of(align_of::<NalixRequestOptions>());
 
 /// # Safety
 /// `options` must be null or point to a `nalix_request_options_t` of the size it says.
-unsafe fn request_options(options: *const NalixRequestOptions) -> Result<RequestOptions> {
+unsafe fn request_options(options: *const NalixRequestOptions) -> Result<(RequestOptions, Option<CancelToken>)> {
     if options.is_null() {
-        return Ok(RequestOptions::default());
+        return Ok((RequestOptions::default(), None));
     }
     let o = unsafe { read_sized(options, REQUEST_OPTIONS_V1_SIZE, NalixRequestOptions::default(), "options") }?;
     let defaults = RequestOptions::default();
-    Ok(RequestOptions {
+    let cancel = unsafe { o.cancel.as_ref() }.map(|token| token.0.clone());
+    let options = RequestOptions {
         timeout: limit(o.timeout_ms),
         retry_count: o.retry_count,
         retry_delay: Duration::from_millis(o.retry_delay_ms.into()),
@@ -61,7 +81,45 @@ unsafe fn request_options(options: *const NalixRequestOptions) -> Result<Request
         max_retry_after: timeout_or(o.max_retry_after_ms, defaults.max_retry_after),
         deadline: limit(o.deadline_ms),
         encrypt: encryption(o.encrypt)?,
+    };
+    Ok((options, cancel))
+}
+
+/// # Safety
+/// `out` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_create(out: *mut *mut NalixCancelToken) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return Err(invalid("out is NULL"));
+        }
+        unsafe { out.write(Box::into_raw(Box::new(NalixCancelToken(CancelToken::new())))) };
+        Ok(())
     })
+}
+
+/// # Safety
+/// `token` must be null or a live token that is not destroyed before this returns.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_cancel(token: *const NalixCancelToken) {
+    if let Some(token) = unsafe { token.as_ref() } {
+        guard(|| {
+            token.0.cancel();
+            Ok(())
+        });
+    }
+}
+
+/// # Safety
+/// `token` must be null or come from `nalix_cancel_token_create`, and is gone afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_destroy(token: *mut NalixCancelToken) {
+    if !token.is_null() {
+        guard(|| {
+            drop(unsafe { Box::from_raw(token) });
+            Ok(())
+        });
+    }
 }
 
 /// `nalix_encrypt`
@@ -331,7 +389,8 @@ pub unsafe extern "C" fn nalix_session_request(
 }
 
 /// # Safety
-/// As `nalix_session_request`; `options` must be null or point to a `nalix_request_options_t` of the size it says.
+/// As `nalix_session_request`; `options` must be null or point to a `nalix_request_options_t` of the size it says, whose
+/// `cancel` is null or a live token.
 #[no_mangle]
 pub unsafe extern "C" fn nalix_session_request_with(
     session: *const NalixSession,
@@ -346,8 +405,12 @@ pub unsafe extern "C" fn nalix_session_request_with(
             if !reply.is_null() {
                 reply.write(NalixPacket::borrowed(&Packet::default()));
             }
-            let options = request_options(options)?;
-            let answer = s.request_with(&Packet::new(opcode, bytes(payload, payload_len)?), &options)?;
+            let (options, cancel) = request_options(options)?;
+            let request = Packet::new(opcode, bytes(payload, payload_len)?);
+            let answer = match cancel {
+                Some(token) => s.with_cancel(&token).request_with(&request, &options),
+                None => s.request_with(&request, &options),
+            }?;
             if !reply.is_null() {
                 reply.write(NalixPacket::owned(answer));
             }

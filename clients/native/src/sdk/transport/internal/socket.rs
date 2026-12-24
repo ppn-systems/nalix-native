@@ -60,10 +60,14 @@ impl Socket {
         Ok(())
     }
 
-    /// A blocking call that ran into its timeout reports WouldBlock on Unix; tell it apart from non-blocking mode.
+    /// A blocking call that ran into its timeout reports WouldBlock on Unix and an error of the system on Windows. Tell it
+    /// apart from non-blocking mode and from a connection that the system gave up.
     fn check<T>(&self, result: io::Result<T>) -> io::Result<T> {
         match result {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.deadline.is_some() => {
+            Err(e)
+                if self.deadline.is_some()
+                    && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+            {
                 Err(io::ErrorKind::TimedOut.into())
             }
             other => other,
@@ -97,7 +101,8 @@ pub fn timed_out() -> NalixError {
 
 pub fn io_error(what: &str, error: &io::Error) -> NalixError {
     let reason = match error.kind() {
-        io::ErrorKind::TimedOut => return timed_out(),
+        io::ErrorKind::TimedOut if error.raw_os_error().is_none() => return timed_out(),
+        io::ErrorKind::TimedOut => ProtocolReason::TIMEOUT, // the system gave the connection up
         io::ErrorKind::ConnectionRefused => ProtocolReason::CONNECTION_REFUSED,
         io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe => {
             ProtocolReason::CONNECTION_RESET
@@ -108,4 +113,29 @@ pub fn io_error(what: &str, error: &io::Error) -> NalixError {
     let mut failure = NalixError::new(StatusCode::Unavailable, format!("{what}: {error}")).with_reason(reason);
     failure.details.transient = error.kind() != io::ErrorKind::InvalidData;
     failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_own_deadline_is_reported_as_one() {
+        let own = io_error("Cannot connect", &io::ErrorKind::TimedOut.into());
+        assert_eq!(own.code, StatusCode::DeadlineExceeded);
+
+        // What a connection reports whose peer stopped to acknowledge.
+        let code = if cfg!(windows) {
+            10060
+        } else if cfg!(target_os = "macos") {
+            60
+        } else {
+            110
+        };
+        let system = io::Error::from_raw_os_error(code);
+        assert_eq!(system.kind(), io::ErrorKind::TimedOut);
+        let lost = io_error("Connection lost", &system);
+        assert_eq!((lost.code, lost.details.reason), (StatusCode::Unavailable, ProtocolReason::TIMEOUT));
+        assert!(lost.message.starts_with("Connection lost: ") && lost.details.transient);
+    }
 }

@@ -208,6 +208,12 @@ impl FrameTransport for WebSocketTransport {
         }
     }
 
+    #[cfg(feature = "tls")]
+    fn has_received(&self) -> bool {
+        // rustls stops reading while it holds something decrypted.
+        matches!(self.ws.get_ref(), Stream::Tls(tls) if !tls.conn.wants_read())
+    }
+
     fn begin_close(&mut self) -> Result<()> {
         let frame = CloseFrame { code: CloseCode::Normal, reason: "Client disconnected".into() };
         match self.ws.close(Some(frame)) {
@@ -253,5 +259,68 @@ fn ws_error(what: &str, error: WsError) -> NalixError {
         e => {
             NalixError::new(StatusCode::Unavailable, format!("{what}: {e}")).with_reason(ProtocolReason::PROTOCOL_ERROR)
         }
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::mpsc::channel;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Accepts one connection, sends a frame when it is told to, and never reads.
+    #[allow(deprecated)] // the provider the SDK uses
+    fn deaf_host() -> (SessionOptions, u16, std::sync::mpsc::Sender<Vec<u8>>) {
+        let identity = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(identity.key_pair.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![identity.cert.der().clone()], key)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, frames) = channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let stream = rustls::StreamOwned::new(connection, listener.accept().unwrap().0);
+            let mut socket = tungstenite::accept(stream).unwrap();
+            for frame in frames {
+                socket.send(Message::Binary(frame)).unwrap();
+            }
+        });
+        let mut options = SessionOptions::new(format!("wss://localhost:{port}/"));
+        options.extra_root_certificates = vec![identity.cert.der().to_vec()];
+        (options, port, sender)
+    }
+
+    #[test]
+    fn what_arrives_while_it_writes_is_not_forgotten() {
+        let (options, port, sender) = deaf_host();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut transport =
+            WebSocketTransport::open(&options, None, "localhost", port, true, deadline).unwrap().unwrap();
+        let mut is_full = || {
+            transport.queue(vec![0; 1_000_000]).unwrap();
+            std::thread::sleep(Duration::from_millis(20)); // the system may move some of it on
+            !transport.flush().unwrap()
+        };
+        while !(is_full() && is_full()) {}
+        assert!(!transport.has_received());
+
+        sender.send(vec![7]).unwrap();
+        while transport.socket().peek(&mut [0]).is_err() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!transport.flush().unwrap());
+        assert!(transport.socket().peek(&mut [0]).is_err(), "it did not read; is has_received() needed?");
+        assert!(transport.has_received());
+        assert_eq!(transport.receive().unwrap(), Some(vec![7]));
+        assert!(!transport.has_received());
     }
 }

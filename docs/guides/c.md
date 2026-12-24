@@ -71,11 +71,33 @@ that many packets answer is read with `nalix_session_stream` and `nalix_stream_n
 - `nalix_session_disconnect` ends every call that waits on another thread with `NALIX_CANCELLED`, a connect among them.
 - `nalix_session_request_with` takes retries, a deadline and whether to encrypt. `nalix_session_send_with` sends one packet
   unencrypted, or with the sequence id of a packet it answers.
+- While `nalix_session_connect_with_resume` runs, requests of other threads wait for it. After it failed, they fail with
+  `NALIX_UNAVAILABLE` until the session is authenticated: call it again, or `nalix_session_disconnect` to give up.
 - `nalix_last_error` is about the calling thread. In Go, call `runtime.LockOSThread` around a call and its error.
 - Do not unload the library: threads of it may still be ending after `nalix_session_destroy`.
 
 A program built with an older `nalix.h` works with a newer library, but not the other way round. Bindings that do not
 compile the header call `nalix_config_init_sized` with the size of their own struct.
+
+## Cancelling a request
+
+A token ends requests from another thread, while the session and its other calls go on:
+
+```c
+#include "nalix.h"
+
+/* Returns NALIX_CANCELLED at once when another thread calls nalix_cancel_token_cancel(token). */
+nalix_status_t ask(nalix_session_t *session, const nalix_cancel_token_t *token, nalix_packet_t *reply)
+{
+    nalix_request_options_t options = {0};
+    options.struct_size = sizeof options;
+    options.cancel = token;
+    return nalix_session_request_with(session, 0x0200, NULL, 0, &options, reply);
+}
+```
+
+Make the token with `nalix_cancel_token_create`, and destroy it when no call uses it any more. It stays cancelled, so take
+a new one for the next request. The server is not told: a request that has been sent may still be carried out.
 
 ## Reconnects
 

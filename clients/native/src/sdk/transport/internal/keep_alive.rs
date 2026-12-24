@@ -24,7 +24,7 @@ pub fn start(core: &Arc<Core>, link: u64) -> Result<()> {
             if core.is_authenticating() {
                 continue;
             }
-            match time_sync::keep_alive(&core, core.options.keep_alive_timeout) {
+            match time_sync::keep_alive((&*core).into(), core.options.keep_alive_timeout) {
                 Ok(_) => misses = 0,
                 Err(_) => misses += 1,
             }

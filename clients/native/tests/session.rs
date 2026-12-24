@@ -104,7 +104,7 @@ fn tampered_handshakes_are_refused() {
 
     host.behaviour.lock().unwrap().zero_ephemeral_key = false;
     host.behaviour.lock().unwrap().forge_finish_proof = true;
-    assert_eq!(session.handshake().unwrap_err().code, StatusCode::Unauthenticated);
+    assert_eq!(session.connect_with_resume().unwrap_err().code, StatusCode::Unauthenticated);
     assert!(!session.state().is_encrypted() && !session.state().can_resume(), "no key may stay installed");
     assert_eq!(session.state().trusted_server_key(), None);
 }
@@ -151,7 +151,9 @@ fn why_a_session_was_not_resumed() {
         first.disconnect();
         behave(&mut host.behaviour.lock().unwrap());
         let mut options = host.options();
-        options.resume_timeout = ms(50);
+        if host.behaviour.lock().unwrap().ignore_resume {
+            options.resume_timeout = ms(50); // not for the others, which a busy machine may keep waiting
+        }
         change(&mut options);
         let session = Session::with_state(options, first.state()).unwrap();
         session.connect_with_resume().inspect(|_| echo(&session, b"works either way"))
@@ -277,20 +279,33 @@ fn a_reflected_resume_proof_is_refused() {
 fn rekey_and_cipher_update_keep_the_session_working_under_load() {
     let host = Host::start();
     let session = connected(host.options());
-    let background = {
-        let session = session.clone();
-        thread::spawn(move || (0..200u8).for_each(|i| echo(&session, &[i])))
+    let switch = || {
+        for _ in 0..5 {
+            session.rekey(WAIT).unwrap();
+            session.update_cipher(CipherSuiteType::SALSA20_POLY1305, WAIT).unwrap();
+            echo(&session, b"salsa");
+            session.update_cipher(CipherSuiteType::CHACHA20_POLY1305, WAIT).unwrap();
+        }
     };
-    for _ in 0..5 {
-        session.rekey(WAIT).unwrap();
-        session.update_cipher(CipherSuiteType::SALSA20_POLY1305, WAIT).unwrap();
-        echo(&session, b"salsa");
-        session.update_cipher(CipherSuiteType::CHACHA20_POLY1305, WAIT).unwrap();
-    }
-    background.join().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| (0..200u8).for_each(|i| echo(&session, &[i])));
+        scope.spawn(switch);
+        switch();
+    });
     assert_eq!(session.update_cipher(CipherSuiteType::CHACHA20, WAIT).unwrap_err().code, StatusCode::Unimplemented);
     let plain = Session::new(host.options()).unwrap();
     assert_eq!(plain.rekey(WAIT).unwrap_err().code, StatusCode::FailedPrecondition);
+}
+
+#[test]
+fn a_cipher_update_lost_with_the_connection_takes_a_new_handshake() {
+    let host = Host::start();
+    let session = connected(host.options());
+    host.behaviour.lock().unwrap().drop_at_switch = true;
+    session.update_cipher(CipherSuiteType::SALSA20_POLY1305, WAIT).unwrap_err();
+    // The host has kept the old cipher. A resume would succeed and not tell.
+    assert!(!session.connect_with_resume().unwrap().resumed);
+    echo(&session, b"one cipher on both sides");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 /*
- * Uses the library through nalix.h only, as any foreign program would, and with the packets NxProto generates. Offline checks always run; with NALIX_INTEROP_TCP
- * and NALIX_INTEROP_WS set (tests/with-interop-host.sh) it also talks to a real Nalix host.
+ * Uses the library through nalix.h only, as any foreign program would, and with the packets NxProto generates. Offline
+ * checks always run; with NALIX_INTEROP_TCP and NALIX_INTEROP_WS set (tests/with-interop-host.sh) it also talks to a real
+ * Nalix host.
  */
 #include "nalix.h"
 #include "packets_client.h"
@@ -139,6 +140,40 @@ static void typed(nalix_session_t* session) {
     nalix_stream_close(items);
 }
 
+/* And with the calls made from an interface with [RpcService]. */
+static void services(nalix_session_t* session) {
+    uint8_t data[] = {1, 2, 3};
+    EchoPacket echo, reply;
+    CountPacket count, item;
+    nalix_stream_t* items = NULL;
+    int32_t seen = 0;
+    bool last = false;
+
+    echo_packet_init(&echo);
+    echo.data.data = data;
+    echo.data.count = sizeof data;
+    CHECK(interop_client_echo(session, &echo, 0, &reply) == NALIX_OK);
+    CHECK(reply.data.count == sizeof data && memcmp(reply.data.data, data, sizeof data) == 0);
+    echo_packet_free(&reply);
+    CHECK(interop_client_echo(session, &echo, 0, NULL) == NALIX_INVALID_ARGUMENT);
+    reply = echo; /* the reply may take the place of the message */
+    CHECK(interop_client_echo(session, &reply, 0, &reply) == NALIX_OK);
+    CHECK(reply.data.count == sizeof data && reply.data.data != data);
+    echo_packet_free(&reply);
+    CHECK(interop_client_post(session, &echo) == NALIX_OK);
+
+    count_packet_init(&count);
+    count.value = 3;
+    CHECK(interop_client_count(session, &count, 5000, &items) == NALIX_OK);
+    while (!last && count_packet_next(&item, items) == NALIX_OK) {
+        CHECK(item.value == seen);
+        seen++;
+        last = item.is_end_of_stream != 0;
+    }
+    CHECK(last && seen == 3);
+    nalix_stream_close(items);
+}
+
 /* A struct of the size this program knows is neither overrun nor read beyond. */
 static void struct_sizes(void) {
     struct {
@@ -167,6 +202,28 @@ static void struct_sizes(void) {
     }
     guarded.config.struct_size = sizeof guarded.config + 8;
     CHECK(nalix_session_create(&guarded.config, &session) == NALIX_INVALID_ARGUMENT && session == NULL);
+}
+
+static void cancel_tokens(void) {
+    nalix_config_t config;
+    nalix_session_t* session = NULL;
+    nalix_cancel_token_t* token = NULL;
+    nalix_request_options_t options = {0};
+    nalix_packet_t reply;
+
+    nalix_config_init(&config, "tcp://127.0.0.1:1");
+    CHECK(nalix_session_create(&config, &session) == NALIX_OK);
+    CHECK(nalix_cancel_token_create(NULL) == NALIX_INVALID_ARGUMENT);
+    CHECK(nalix_cancel_token_create(&token) == NALIX_OK && token != NULL);
+    options.struct_size = sizeof options;
+    options.cancel = token;
+    CHECK(nalix_session_request_with(session, 1, NULL, 0, &options, &reply) == NALIX_UNAVAILABLE);
+    nalix_cancel_token_cancel(token);
+    CHECK(nalix_session_request_with(session, 1, NULL, 0, &options, &reply) == NALIX_CANCELLED && reply.payload_len == 0);
+    nalix_cancel_token_destroy(token);
+    nalix_cancel_token_cancel(NULL);
+    nalix_cancel_token_destroy(NULL);
+    nalix_session_destroy(session);
 }
 
 static void channels_and_callbacks(void) {
@@ -279,6 +336,7 @@ static void online(const char* url) {
     stream(session, 1);
     stream(session, 100);
     typed(session);
+    services(session);
     CHECK(nalix_session_ping(session, 0, &round_trip) == NALIX_OK && round_trip > 0);
     CHECK(nalix_session_sync_time(session, 0, &offset) == NALIX_OK && offset < 5000 && offset > -5000);
     CHECK(nalix_session_rekey(session, 0) == NALIX_OK);
@@ -313,6 +371,7 @@ int main(void) {
     size_t i;
     offline();
     struct_sizes();
+    cancel_tokens();
     channels_and_callbacks();
     for (i = 0; i < 2; i++) {
         const char* url = getenv(names[i]);
