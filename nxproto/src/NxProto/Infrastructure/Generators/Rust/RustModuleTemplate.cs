@@ -41,6 +41,7 @@ internal static class RustModuleTemplate
             WriteDefault(code, packet);
             WriteCodec(code, packet);
         }
+        WriteAnyPacket(code, PacketSchema.WithOpcode(packets));
 
         return code.AppendLine("""
             #[cfg(test)]
@@ -109,7 +110,7 @@ internal static class RustModuleTemplate
             """);
     }
 
-    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    public static void WriteSummary(CodeBuilder code, string summary, string indent)
     {
         if (summary.Length > 0)
         {
@@ -169,13 +170,76 @@ internal static class RustModuleTemplate
                     Ok(w.offset)
                 }
 
-                /// Reads a packet from the start of `buf`.
+                /// Reads the packet in `buf`. Nothing may follow it there.
                 pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-                    Self::read(&mut Reader { buf })
+                    let mut r = Reader { buf };
+                    let packet = Self::read(&mut r)?;
+                    r.end(packet)
                 }
 
             """);
         WriteFunctions(code, packet.Fields);
+    }
+
+    private static void WriteAnyPacket(CodeBuilder code, IReadOnlyList<PacketSchema> packets)
+    {
+        if (packets.Count == 0)
+        {
+            return;
+        }
+
+        string copy = packets.Any(p => p.Fields.Any(f => OwnsMemory(f.Type))) ? "" : ", Copy";
+        _ = code.AppendLine($$"""
+            /// Any of the packets that have an opcode.
+            #[derive(Debug, Clone{{copy}}, PartialEq)]
+            #[allow(clippy::large_enum_variant)]
+            pub enum AnyPacket {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"    {packet.Name}({packet.Name}),");
+        }
+        _ = code.AppendLine("""
+            }
+
+            impl AnyPacket {
+                /// Reads the packet in `buf`, whichever it is. None when the opcode is that of no packet here.
+                pub fn decode(buf: &[u8]) -> Result<Option<Self>, PacketError> {
+                    Ok(Some(match PacketHeader::decode(buf)?.opcode {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"            {packet.Name}::OPCODE => Self::{packet.Name}({packet.Name}::decode(buf)?),");
+        }
+        _ = code.AppendLine("""
+                        _ => return Ok(None),
+                    }))
+                }
+
+                pub fn opcode(&self) -> u16 {
+                    match self {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"            Self::{packet.Name}(_) => {packet.Name}::OPCODE,");
+        }
+        _ = code.AppendLine("""
+                    }
+                }
+            }
+
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($$"""
+                impl From<{{packet.Name}}> for AnyPacket {
+                    fn from(packet: {{packet.Name}}) -> Self {
+                        Self::{{packet.Name}}(packet)
+                    }
+                }
+
+                """);
+        }
     }
 
     /// <summary>Writes the functions <c>write</c> and <c>read</c>, and the end of the impl block.</summary>

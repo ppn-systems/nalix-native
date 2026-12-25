@@ -303,3 +303,68 @@ test('random corruption never escapes as a non-NalixStatus error or a wrong-size
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// The shortcuts of the encoder and the decoder
+// ---------------------------------------------------------------------------
+
+/** The block format written down plainly, one byte at a time. Also checks the rules for the end of a block. */
+function plainDecode(block: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  let ip = 0;
+  let lastMatchStart = -Infinity;
+  const extended = (nibble: number): number => {
+    let length = nibble;
+    for (let b = nibble === 15 ? 255 : 0; b === 255; length += b) b = block[ip++]!;
+    return length;
+  };
+  for (;;) {
+    const token = block[ip++]!;
+    const literals = extended(token >> 4);
+    for (let i = 0; i < literals; i++) out.push(block[ip++]!);
+    if (ip >= block.length) {
+      assert.ok(lastMatchStart === -Infinity || (literals >= 5 && out.length - lastMatchStart >= 12));
+      return new Uint8Array(out);
+    }
+    const offset = block[ip++]! | (block[ip++]! << 8);
+    assert.ok(offset > 0 && offset <= out.length);
+    lastMatchStart = out.length;
+    for (let left = extended(token & 15) + 4; left > 0; left--) out.push(out[out.length - offset]!);
+  }
+}
+
+test('blocks of every shape are valid and survive the round trip', () => {
+  const next = makePrng(77);
+  for (let round = 0; round < 400; round++) {
+    const parts: number[] = [];
+    while (parts.length < round * 11) {
+      const run = 1 + (next() % 90);
+      const back = 1 + (next() % 40);
+      if (next() % 2 === 0 || parts.length < back) {
+        for (let i = 0; i < run; i++) parts.push(next()); // literals
+      } else {
+        for (let i = 0; i < run; i++) parts.push(parts[parts.length - back]!); // a match that may overlap itself
+      }
+    }
+    const data = new Uint8Array([0, ...parts]).subarray(1); // not aligned
+    const block = lz4EncodeBlock(data);
+    assert.deepEqual(plainDecode(block), new Uint8Array(data), `round ${round}`);
+    assert.deepEqual(lz4DecodeBlock(block, data.length), new Uint8Array(data), `round ${round}`);
+  }
+});
+
+test('a block does not depend on the ones compressed before it', () => {
+  const small = textBytes(600);
+  const alone = lz4EncodeBlock(small);
+  lz4EncodeBlock(mixedBytes(200_000, 5));
+  assert.deepEqual(lz4EncodeBlock(small), alone);
+});
+
+test('data that does not compress is skipped over, and what follows it is still found', () => {
+  const noise = randomBytes(60_000, 3);
+  const data = new Uint8Array(120_000);
+  data.set(noise);
+  const block = lz4EncodeBlock(data);
+  assert.ok(block.length < 61_500, `${block.length} bytes`);
+  assert.deepEqual(lz4DecodeBlock(block, data.length), data);
+});

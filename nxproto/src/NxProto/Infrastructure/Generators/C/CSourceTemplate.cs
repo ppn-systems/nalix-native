@@ -26,8 +26,67 @@ internal static class CSourceTemplate
             WriteDecode(code, packet);
             WriteEquals(code, packet);
         }
+        WriteAnyPacket(code, PacketSchema.WithOpcode(packets));
 
         return code.ToString();
+    }
+
+    private static void WriteAnyPacket(CodeBuilder code, IReadOnlyList<PacketSchema> packets)
+    {
+        if (packets.Count == 0)
+        {
+            return;
+        }
+
+        _ = code.AppendLine($$"""
+            bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size)
+            {
+                if (!any) return false;
+                memset(any, 0, sizeof(*any));
+                PacketHeader header;
+                if (packet_header_decode(&header, buf, buf_size) == 0) return false;
+                any->opcode = header.opcode;
+                size_t size;
+                switch (header.opcode) {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"""
+                    case {CNaming.Macro(packet.Name)}_OPCODE:
+                        size = {CNaming.Function(packet.Name)}_decode(&any->value.{CNaming.Field(packet.Name)}, buf, buf_size);
+                        break;
+                """);
+        }
+        _ = code.AppendLine($$"""
+                default:
+                    return true;
+                }
+                if (size == buf_size) return true;
+                any_packet_free(any);
+                return false;
+            }
+
+            void any_packet_free(AnyPacket* any)
+            {
+                if (!any) return;
+                switch (any->opcode) {
+            """);
+        foreach (PacketSchema packet in packets.Where(CTypeMapper.OwnsMemory))
+        {
+            _ = code.AppendLine($"""
+                    case {CNaming.Macro(packet.Name)}_OPCODE:
+                        {CNaming.Function(packet.Name)}_free(&any->value.{CNaming.Field(packet.Name)});
+                        break;
+                """);
+        }
+        _ = code.AppendLine("""
+                default:
+                    break;
+                }
+                memset(any, 0, sizeof(*any));
+            }
+
+            """);
     }
 
     private static void WriteInit(CodeBuilder code, PacketSchema packet)
@@ -109,7 +168,7 @@ internal static class CSourceTemplate
             _ = code.AppendLine($"    pkt->{CNaming.Field(field.Name)} = nx_read_{CTypeMapper.Of(field.Type).Id}(&r);");
         }
         _ = code.AppendLine("    if (!r.ok) {");
-        if (packet.Fields.Any(f => CTypeMapper.OwnsMemory(f.Type)))
+        if (CTypeMapper.OwnsMemory(packet))
         {
             _ = code.AppendLine($"        {function}_free(pkt);");
         }

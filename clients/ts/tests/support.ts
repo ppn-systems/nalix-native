@@ -108,7 +108,8 @@ export class MockHost {
 
   constructor(private readonly deliver: (bytes: Uint8Array) => void) {}
 
-  onFrame(bytes: Uint8Array): void {
+  /** Takes a frame of the client. The reply goes to `deliver`, by default that of the constructor. */
+  onFrame(bytes: Uint8Array, deliver: (bytes: Uint8Array) => void = this.deliver): void {
     const pkt = Packet.decode(bytes);
     if ((pkt.header.flags & PacketFlags.ENCRYPTED) !== 0) {
       const st = new SessionState();
@@ -118,7 +119,7 @@ export class MockHost {
     this.received.push(pkt);
     const reply = (opcode: number, payload: Uint8Array, encrypt: boolean) =>
       setTimeout(() => {
-        this.deliver(
+        deliver(
           encrypt
             ? serverFrame(opcode, payload, this.sessionKey!, ++this.sendSeq, pkt.header.sequenceId)
             : plainFrame(opcode, payload, pkt.header.sequenceId)
@@ -254,3 +255,55 @@ export function withFakeWs(run: () => Promise<void>): () => Promise<void> {
     }
   };
 }
+
+/** The opcodes a socket carried, those in plaintext marked with a minus sign. */
+export const wire = (socket: FakeWs) =>
+  socket.sent.map((bytes) => {
+    const { opcode, flags } = Packet.decode(bytes).header;
+    return `${flags & PacketFlags.ENCRYPTED ? '' : '-'}${opcode.toString(16)}`;
+  });
+
+/**
+ * Runs a test with sockets that lead to one host, which echoes application packets it can decrypt. The host does not
+ * see a frame for which `onFrame` returns true.
+ */
+export function withHost(
+  run: (host: MockHost, sockets: FakeWs[]) => Promise<void>,
+  onFrame?: (socket: FakeWs, opcode: number) => boolean
+): () => Promise<void> {
+  return withFakeWs(async () => {
+    const host = new MockHost((bytes) => FakeWs.all.at(-1)!.deliver(bytes));
+    (globalThis as any).WebSocket = class extends FakeWs {
+      override send(bytes: Uint8Array) {
+        super.send(bytes);
+        const { opcode, flags, sequenceId } = Packet.decode(bytes).header;
+        if (onFrame?.(this, opcode)) return;
+        if (opcode < 0x0100) return host.onFrame(bytes, (reply) => this.deliver(reply));
+        assert.ok(flags & PacketFlags.ENCRYPTED, 'application packets must be encrypted');
+        const reply = () => serverFrame(opcode, new Uint8Array([7]), host.sessionKey!, ++host.sendSeq, sequenceId);
+        setTimeout(() => this.deliver(reply()), 1);
+      }
+    };
+    await run(host, FakeWs.all);
+  });
+}
+
+/** Runs `action` so many microtasks after the socket has delivered a packet with this opcode. */
+export function afterReply(socket: FakeWs, opcode: number, microtasks: number, action: () => void): void {
+  const deliver = socket.deliver;
+  socket.deliver = async (bytes) => {
+    deliver.call(socket, bytes);
+    if (Packet.decode(bytes).opcode !== opcode) return;
+    for (let i = 0; i < microtasks; i++) await null;
+    action();
+  };
+}
+
+/** For withHost(): closes the socket with this index when it is about to carry a packet with this opcode. */
+export const cutAt =
+  (index: number, cut: number) =>
+  (socket: FakeWs, opcode: number): boolean => {
+    if (opcode !== cut || FakeWs.all.indexOf(socket) !== index) return false;
+    setTimeout(() => socket.serverClose(1006, '', false), 1);
+    return true;
+  };

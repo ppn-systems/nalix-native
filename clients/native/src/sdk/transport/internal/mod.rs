@@ -1,3 +1,4 @@
+pub mod caller;
 pub mod connection;
 pub mod core;
 pub mod event_dispatcher;

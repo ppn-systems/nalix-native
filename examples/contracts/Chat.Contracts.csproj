@@ -7,6 +7,7 @@
 	<ItemGroup>
 		<PackageReference Include="Nalix.Abstractions" Version="14.4.5" />
 		<PackageReference Include="Nalix.Codec" Version="14.4.5" />
+		<PackageReference Include="Nalix.SDK" Version="14.4.5" />
 	</ItemGroup>
 
 </Project>

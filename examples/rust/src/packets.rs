@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 pub enum PacketError {
     /// The buffer ends before the packet does.
     BufferTooSmall,
-    /// A length, count or marker has a value that no sender writes.
+    /// A length, count or marker has a value that no sender writes, or something follows the packet.
     Malformed,
 }
 
@@ -77,6 +77,11 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Returns what was read, if that was everything.
+    fn end<T>(self, packet: T) -> Result<T, PacketError> {
+        if self.buf.is_empty() { Ok(packet) } else { Err(PacketError::Malformed) }
+    }
+
     fn slice(&mut self, size: usize) -> Result<&'a [u8], PacketError> {
         if size > self.buf.len() {
             return Err(PacketError::BufferTooSmall);
@@ -427,9 +432,11 @@ impl ChatMessage {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -493,9 +500,11 @@ impl HistoryItem {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -554,9 +563,11 @@ impl HistoryQuery {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -609,9 +620,11 @@ impl LoginReply {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -664,9 +677,11 @@ impl LoginRequest {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -722,9 +737,11 @@ impl SensorReading {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -742,6 +759,80 @@ impl SensorReading {
             temperature: f32::from_le_bytes(r.take()?),
             battery_millivolts: u16::from_le_bytes(r.take()?),
         })
+    }
+}
+
+/// Any of the packets that have an opcode.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum AnyPacket {
+    ChatMessage(ChatMessage),
+    HistoryItem(HistoryItem),
+    HistoryQuery(HistoryQuery),
+    LoginReply(LoginReply),
+    LoginRequest(LoginRequest),
+    SensorReading(SensorReading),
+}
+
+impl AnyPacket {
+    /// Reads the packet in `buf`, whichever it is. None when the opcode is that of no packet here.
+    pub fn decode(buf: &[u8]) -> Result<Option<Self>, PacketError> {
+        Ok(Some(match PacketHeader::decode(buf)?.opcode {
+            ChatMessage::OPCODE => Self::ChatMessage(ChatMessage::decode(buf)?),
+            HistoryItem::OPCODE => Self::HistoryItem(HistoryItem::decode(buf)?),
+            HistoryQuery::OPCODE => Self::HistoryQuery(HistoryQuery::decode(buf)?),
+            LoginReply::OPCODE => Self::LoginReply(LoginReply::decode(buf)?),
+            LoginRequest::OPCODE => Self::LoginRequest(LoginRequest::decode(buf)?),
+            SensorReading::OPCODE => Self::SensorReading(SensorReading::decode(buf)?),
+            _ => return Ok(None),
+        }))
+    }
+
+    pub fn opcode(&self) -> u16 {
+        match self {
+            Self::ChatMessage(_) => ChatMessage::OPCODE,
+            Self::HistoryItem(_) => HistoryItem::OPCODE,
+            Self::HistoryQuery(_) => HistoryQuery::OPCODE,
+            Self::LoginReply(_) => LoginReply::OPCODE,
+            Self::LoginRequest(_) => LoginRequest::OPCODE,
+            Self::SensorReading(_) => SensorReading::OPCODE,
+        }
+    }
+}
+
+impl From<ChatMessage> for AnyPacket {
+    fn from(packet: ChatMessage) -> Self {
+        Self::ChatMessage(packet)
+    }
+}
+
+impl From<HistoryItem> for AnyPacket {
+    fn from(packet: HistoryItem) -> Self {
+        Self::HistoryItem(packet)
+    }
+}
+
+impl From<HistoryQuery> for AnyPacket {
+    fn from(packet: HistoryQuery) -> Self {
+        Self::HistoryQuery(packet)
+    }
+}
+
+impl From<LoginReply> for AnyPacket {
+    fn from(packet: LoginReply) -> Self {
+        Self::LoginReply(packet)
+    }
+}
+
+impl From<LoginRequest> for AnyPacket {
+    fn from(packet: LoginRequest) -> Self {
+        Self::LoginRequest(packet)
+    }
+}
+
+impl From<SensorReading> for AnyPacket {
+    fn from(packet: SensorReading) -> Self {
+        Self::SensorReading(packet)
     }
 }
 

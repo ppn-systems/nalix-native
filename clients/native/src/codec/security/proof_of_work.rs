@@ -24,12 +24,17 @@ pub fn verify(challenge: &ProofOfWorkChallenge, solution: i64) -> bool {
     has_leading_zero_bits(&hash(challenge, solution), challenge.difficulty)
 }
 
-/// Finds the smallest solution whose hash has `difficulty` leading zero bits, or fails at `deadline`.
+/// Finds the smallest solution whose hash has `difficulty` leading zero bits, or None once `keep_going` is false.
 /// Port of Nalix.Codec.Security.ProofOfWorkSolver.
-pub fn solve(challenge: &ProofOfWorkChallenge, deadline: Instant) -> Result<i64> {
+pub fn solve_while(challenge: &ProofOfWorkChallenge, keep_going: impl Fn() -> bool) -> Option<i64> {
     (0..i64::MAX)
-        .take_while(|solution| solution % 4096 != 0 || Instant::now() < deadline)
+        .take_while(|solution| solution % 4096 != 0 || keep_going())
         .find(|solution| verify(challenge, *solution))
+}
+
+/// [`solve_while`] up to `deadline`.
+pub fn solve(challenge: &ProofOfWorkChallenge, deadline: Instant) -> Result<i64> {
+    solve_while(challenge, || Instant::now() < deadline)
         .ok_or_else(|| NalixError::new(StatusCode::DeadlineExceeded, "Proof-of-work exceeded the handshake timeout"))
 }
 

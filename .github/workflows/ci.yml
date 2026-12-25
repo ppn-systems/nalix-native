@@ -167,16 +167,64 @@ jobs:
         node-version: 22
     - name: Rust
       working-directory: clients/native
-      run: ../../tests/with-interop-host.sh cargo test --test interop
+      run: ../../tests/with-interop-host.sh cargo test --test interop --test services
     - name: C
       working-directory: clients/native
       run: ../../tests/with-interop-host.sh tests/c/run.sh
     - name: TypeScript
       working-directory: clients/ts
       run: npm ci && ../../tests/with-interop-host.sh npm test
+    - name: Python
+      working-directory: clients/python
+      run: |
+        python3 -m venv "$RUNNER_TEMP/python" && . "$RUNNER_TEMP/python/bin/activate"
+        pip install --quiet pytest . && ../../tests/with-interop-host.sh python -m pytest
     - uses: ./.github/actions/save-pass
       with:
         key: ${{ fromJSON(needs.plan.outputs.run).interop }}
+
+  python:
+    name: python
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run).python
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: |
+          3.13
+          3.10
+    - name: Lint
+      run: |
+        rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt && rustup default stable
+        cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+    # One wheel serves every version, built here from the source package that PyPI gets.
+    - name: Build the package
+      run: |
+        python -m pip install --quiet maturin==1.17.0
+        maturin build --sdist --out "$RUNNER_TEMP/dist"
+    - name: Test
+      run: |
+        for version in 3.10 3.13; do
+          "python$version" -m venv "$RUNNER_TEMP/$version"
+          PATH="$RUNNER_TEMP/$version/bin:$PATH"
+          python -m pip install --quiet pytest mypy "$RUNNER_TEMP"/dist/*.whl
+          # Apart, because each folder has a module `packets` of its own.
+          python -m pytest
+          python -m pytest ../../examples/python
+          mypy
+          mypy ../../examples/python
+        done
+    - uses: ./.github/actions/save-pass
+      with:
+        key: ${{ fromJSON(needs.plan.outputs.run).python }}
 
   typescript:
     name: typescript
@@ -239,7 +287,7 @@ jobs:
         for source in "$contracts/NxProto.Tests.Contracts.csproj" "$contracts/bin/Release/net10.0/NxProto.Tests.Contracts.dll"; do
           for tool in "$RUNNER_TEMP/nxproto/nxproto" "dotnet nxproto/src/NxProto/bin/Release/net10.0/nxproto.dll"; do
             out="$RUNNER_TEMP/out-$(basename "${tool%% *}")"
-            $tool "$source" --c "$out/c" --rust "$out/rust" --ts "$out/ts"
+            $tool "$source" --c "$out/c" --rust "$out/rust" --ts "$out/ts" --python "$out/python"
           done
           diff -r "$RUNNER_TEMP/out-nxproto" "$RUNNER_TEMP/out-dotnet"
         done
@@ -275,6 +323,8 @@ jobs:
         tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
         "$RUNNER_TEMP/actionlint" -color
         shellcheck scripts/*.sh tests/*.sh clients/native/tests/c/run.sh
+    - name: Test the scripts of the CI
+      run: python3 .github/scripts/plan_tests.py
     - uses: ./.github/actions/save-pass
       with:
         key: ${{ fromJSON(needs.plan.outputs.run).lint }}
@@ -282,7 +332,7 @@ jobs:
   # Builds what is released, once everything else but macOS passed. Only a run on main puts it into the draft.
   release:
     name: Release
-    needs: [ plan, native, android, interop, typescript, nxproto, lint ]
+    needs: [ plan, native, android, interop, python, typescript, nxproto, lint ]
     if: >-
       !cancelled() && !failure() && needs.plan.result == 'success' &&
       (needs.plan.outputs.release == 'true' || (github.ref != 'refs/heads/main' && fromJSON(needs.plan.outputs.run).packages))
@@ -298,7 +348,7 @@ jobs:
 
   ci-ok:
     name: CI OK
-    needs: [ plan, native, native-macos, android, interop, typescript, nxproto, lint, release ]
+    needs: [ plan, native, native-macos, android, interop, python, typescript, nxproto, lint, release ]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

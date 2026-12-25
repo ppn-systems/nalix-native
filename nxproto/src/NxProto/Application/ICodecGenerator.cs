@@ -16,6 +16,6 @@ public interface ICodecGenerator
     /// <summary>Short name of the language on the command line, such as <c>ts</c>.</summary>
     string Id { get; }
 
-    /// <summary>Returns the files for the given packets.</summary>
-    IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets);
+    /// <summary>Returns the files for the given packets, and for the services that use them.</summary>
+    IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services);
 }

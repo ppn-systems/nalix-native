@@ -28,4 +28,11 @@ internal static class TypeNames
         string trimmed = name.TrimStart('_');
         return trimmed.Length == 0 ? name : char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
     }
+
+    /// <summary>Returns the name of a service: <c>Chat</c> for the interface <c>IChat</c>.</summary>
+    public static string Service(string name) => name is ['I', _, ..] && char.IsUpper(name[1]) ? name[1..] : name;
+
+    /// <summary>Returns the name of a call: <c>Login</c> for the method <c>LoginAsync</c>.</summary>
+    public static string Call(string name)
+        => Member(name.Length > "Async".Length && name.EndsWith("Async", StringComparison.Ordinal) ? name[..^"Async".Length] : name);
 }

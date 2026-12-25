@@ -68,6 +68,73 @@ void hello(const uint8_t *data, size_t size)
 Calls block and may be made from any thread. Callbacks run one at a time on a background thread of the session. A request
 that many packets answer is read with `nalix_session_stream` and `nalix_stream_next`.
 
+- `nalix_session_disconnect` ends every call that waits on another thread with `NALIX_CANCELLED`, a connect among them.
+- `nalix_session_request_with` takes retries, a deadline and whether to encrypt. `nalix_session_send_with` sends one packet
+  unencrypted, or with the sequence id of a packet it answers.
+- While `nalix_session_connect_with_resume` runs, requests of other threads wait for it. After it failed, they fail with
+  `NALIX_UNAVAILABLE` until the session is authenticated: call it again, or `nalix_session_disconnect` to give up.
+- `nalix_last_error` is about the calling thread. In Go, call `runtime.LockOSThread` around a call and its error.
+- Do not unload the library: threads of it may still be ending after `nalix_session_destroy`.
+
+A program built with an older `nalix.h` works with a newer library, but not the other way round. Bindings that do not
+compile the header call `nalix_config_init_sized` with the size of their own struct.
+
+## Cancelling a request
+
+A token ends requests from another thread, while the session and its other calls go on:
+
+```c
+#include "nalix.h"
+
+/* Returns NALIX_CANCELLED at once when another thread calls nalix_cancel_token_cancel(token). */
+nalix_status_t ask(nalix_session_t *session, const nalix_cancel_token_t *token, nalix_packet_t *reply)
+{
+    nalix_request_options_t options = {0};
+    options.struct_size = sizeof options;
+    options.cancel = token;
+    return nalix_session_request_with(session, 0x0200, NULL, 0, &options, reply);
+}
+```
+
+Make the token with `nalix_cancel_token_create`, and destroy it when no call uses it any more. It stays cancelled, so take
+a new one for the next request. The server is not told: a request that has been sent may still be carried out.
+
+## Reconnects
+
+With `config.auto_reconnect` a lost connection is opened again and the session resumed. When the server does not know the
+session any more, a handshake makes a new one, and the server has forgotten who you are. Log in again in the callback for
+that case. It runs before the session counts as ready, and requests of other threads wait for it:
+
+```c
+#include "packets_client.h"
+
+nalix_status_t log_in(nalix_session_t *session, void *user_data)
+{
+    (void)user_data;
+    LoginRequest login;
+    login_request_init(&login);
+    login.user = text_of("ana");
+    login.password = text_of("secret");
+
+    nalix_packet_t received;
+    nalix_status_t status = login_request_request(session, &login, 0, &received);
+    if (status != NALIX_OK) return status; /* a failed attempt: the next one follows */
+
+    LoginReply reply;
+    status = login_reply_read(&reply, &received);
+    nalix_packet_free(&received);
+    if (status != NALIX_OK) return status;
+    return reply.status == LOGIN_STATUS_ACCEPTED ? NALIX_OK : NALIX_UNAUTHENTICATED;
+}
+
+nalix_status_t set_up(nalix_session_t *session)
+{
+    return nalix_session_on_reauthenticate(session, log_in, NULL);
+}
+```
+
+`nalix_session_on_resumed` is the same for a session that was resumed.
+
 ## Generated packets
 
 Compile the two files NxProto generated, `packets.c` and `packets_client.c`, with your program. For every packet there are
@@ -123,6 +190,25 @@ void on_packet(const nalix_packet_t *received, void *user_data)
 }
 ```
 
+Or they wait in a channel until your own thread or game loop reads them. A channel ends when the connection does; open it
+again after a reconnect:
+
+```c
+#include "packets_client.h"
+
+void on_packet(const nalix_packet_t *received, void *user_data); /* as above */
+
+/* Opened with nalix_session_channel(session, NALIX_ANY_OPCODE, 1000, &pushes). Call it every frame. */
+void read_pushes(nalix_stream_t *pushes)
+{
+    nalix_packet_t received;
+    while (nalix_stream_next_timeout(pushes, 0, &received) == NALIX_OK) {
+        on_packet(&received, NULL);
+        nalix_packet_free(&received);
+    }
+}
+```
+
 Many packets that answer one request:
 
 ```c
@@ -149,9 +235,28 @@ void print_history(nalix_session_t *session)
 }
 ```
 
+`nalix_stream_cancel` ends a stream or channel from another thread: a waiting `nalix_stream_next` returns
+`NALIX_CANCELLED`, and the session goes on.
+
 The session fills in the header, so flags and priority set in a packet are not sent.
 
 ## Server key
 
 Pin the key of the server with `server_public_key` where you can. Otherwise the first key is trusted: store it from
 `nalix_session_trusted_server_key` and pin it from then on.
+
+## Certificates
+
+For `wss://` the library trusts the public certificate authorities, not the store of the system. Add the certificate of a
+private authority, or a self-signed one, in DER form before connecting:
+
+```c
+#include "nalix.h"
+
+nalix_status_t trust(nalix_session_t *session, const uint8_t *certificate, size_t size)
+{
+    return nalix_session_add_root_certificate(session, certificate, size);
+}
+```
+
+`openssl x509 -in ca.pem -outform der -out ca.der` converts a PEM file.

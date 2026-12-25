@@ -1,4 +1,6 @@
 import { NalixStatus, StatusCode } from '../../../abstractions/nalix-status.js';
+import { onAbort } from './abort.js';
+import { startTimer } from './timer.js';
 
 export interface ReconnectBackoffOptions {
   /** Longest wait between two attempts, before jitter. Default 30000. */
@@ -7,6 +9,8 @@ export interface ReconnectBackoffOptions {
   jitter?: number;
   /** Random source in [0, 1). */
   random?: () => number;
+  /** Runs once when the attempts are used up. */
+  onGaveUp?: (status: NalixStatus) => void;
 }
 
 interface Waiter {
@@ -20,13 +24,14 @@ interface Waiter {
  */
 export class ReconnectSupervisor {
   private _attempts: number = 0;
-  private _timer: any = null;
+  private _timer: (() => void) | null = null; // stops the wait for the next attempt
   private _cancelled: boolean = false;
   private _recovering: boolean = false;
   private readonly _waiters: Set<Waiter> = new Set();
   private readonly _maxDelayMs: number;
   private readonly _jitter: number;
   private readonly _random: () => number;
+  private readonly _onGaveUp: (status: NalixStatus) => void;
 
   constructor(
     private readonly _reconnectAction: () => Promise<void>,
@@ -37,6 +42,7 @@ export class ReconnectSupervisor {
     this._maxDelayMs = options.maxDelayMs ?? 30000;
     this._jitter = options.jitter ?? 0.2;
     this._random = options.random ?? Math.random;
+    this._onGaveUp = options.onGaveUp ?? (() => {});
   }
 
   public get attempts(): number {
@@ -70,6 +76,16 @@ export class ReconnectSupervisor {
     }
   }
 
+  /** Drops the scheduled attempt because the caller connects itself. The recovery goes on until reset(). */
+  public dropAttempt(): void {
+    this.clearTimer();
+  }
+
+  /** Lets the waiters go: nobody works on the connection any more, and they find out what became of it. */
+  public release(): void {
+    this.settle(null);
+  }
+
   /** Stops reconnecting. Waiters are rejected with CANCELLED. */
   public cancel(): void {
     this.clearTimer();
@@ -78,39 +94,47 @@ export class ReconnectSupervisor {
   }
 
   /**
-   * Schedules the next attempt. Returns false when one is already scheduled, reconnecting was cancelled or the
-   * attempts are used up.
+   * Schedules the next attempt, which runs early when the browser reports that it is online again. Returns false when
+   * one is already scheduled, reconnecting was cancelled or the attempts are used up.
    */
   public schedule(): boolean {
     if (this._cancelled || this._timer !== null) {
       return false;
     }
     if (this._maxAttempts > 0 && this._attempts >= this._maxAttempts) {
-      this.settle(new NalixStatus(StatusCode.UNAVAILABLE, `Auto-reconnect gave up after ${this._attempts} attempt(s)`));
+      if (this._recovering) {
+        const status = new NalixStatus(StatusCode.UNAVAILABLE, `Auto-reconnect gave up after ${this._attempts} attempt(s)`);
+        this.settle(status);
+        this._onGaveUp(status);
+      }
       return false;
     }
 
     this._attempts++;
     this._recovering = true;
-    this._timer = setTimeout(async () => {
-      this._timer = null;
-      if (!this._cancelled) {
-        try {
-          await this._reconnectAction();
-        } catch {
-          // The action schedules the next attempt itself.
-        }
-      }
-    }, this.nextDelayMs());
+    const attempt = () => {
+      this.clearTimer();
+      this._reconnectAction().catch(() => {}); // the action schedules the next attempt itself
+    };
+    const stopTimer = startTimer(this.nextDelayMs(), attempt);
+    globalThis.addEventListener?.('online', attempt);
+    this._timer = () => {
+      stopTimer();
+      globalThis.removeEventListener?.('online', attempt);
+    };
     return true;
   }
 
-  /** Resolves when the ongoing recovery succeeds; rejects when it is cancelled, gives up or `timeoutMs` passes. */
-  public whenRecovered(timeoutMs?: number): Promise<void> {
+  /**
+   * Resolves when the ongoing recovery, or the application's own connectWithResume(), succeeds. Rejects when it is
+   * cancelled or gives up, when `timeoutMs` (0: no limit) passes, and when `signal` is aborted.
+   */
+  public whenRecovered(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let stopListening: () => void = () => {};
       const done = (finish: () => void) => {
-        clearTimeout(timer);
+        stopTimer();
+        stopListening();
         this._waiters.delete(waiter);
         finish();
       };
@@ -118,13 +142,11 @@ export class ReconnectSupervisor {
         resolve: () => done(resolve),
         reject: (status) => done(() => reject(status)),
       };
-      if (timeoutMs !== undefined) {
-        timer = setTimeout(
-          () => waiter.reject(new NalixStatus(StatusCode.UNAVAILABLE, `Not reconnected within ${timeoutMs}ms`)),
-          timeoutMs
-        );
-      }
+      const stopTimer = startTimer(timeoutMs || Number.POSITIVE_INFINITY, () =>
+        waiter.reject(new NalixStatus(StatusCode.UNAVAILABLE, `The session was not ready within ${timeoutMs}ms`))
+      );
       this._waiters.add(waiter);
+      stopListening = onAbort(signal, waiter.reject);
     });
   }
 
@@ -134,10 +156,8 @@ export class ReconnectSupervisor {
   }
 
   private clearTimer(): void {
-    if (this._timer !== null) {
-      clearTimeout(this._timer);
-      this._timer = null;
-    }
+    this._timer?.();
+    this._timer = null;
   }
 
   private settle(failure: NalixStatus | null): void {

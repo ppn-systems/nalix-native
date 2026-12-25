@@ -1,3 +1,4 @@
+import { NalixStatus, StatusCode } from '../../nalix-status.js';
 import { NALIX_HEADER_SIZE, PacketHeader } from './packet-header.js';
 
 export type PayloadLike = Uint8Array | ArrayBuffer | string | Record<string, any> | any[] | object | null | undefined;
@@ -93,22 +94,24 @@ export class Packet {
 
   /**
    * High-level factory method to create a Packet without manual header instantiation.
-   * Automatically serializes objects and arrays to JSON strings.
+   * Strings are sent as UTF-8 and buffers and views as their bytes; other objects and arrays are serialized to JSON.
    */
   public static create(opcode: number, payload?: PayloadLike, options?: PacketCreateOptions): Packet {
     let body: Uint8Array;
-    if (!payload) {
+    if (payload === null || payload === undefined) {
       body = new Uint8Array(0);
     } else if (typeof payload === 'string') {
       body = new TextEncoder().encode(payload);
     } else if (payload instanceof Uint8Array) {
       body = payload;
+    } else if (ArrayBuffer.isView(payload)) {
+      body = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
     } else if (payload instanceof ArrayBuffer) {
       body = new Uint8Array(payload);
     } else if (typeof payload === 'object') {
       body = new TextEncoder().encode(JSON.stringify(payload));
     } else {
-      body = new Uint8Array(0);
+      throw new NalixStatus(StatusCode.INVALID_ARGUMENT, `A ${typeof payload} is no payload; Packet.fromJson() takes any value`);
     }
 
     const header = new PacketHeader(

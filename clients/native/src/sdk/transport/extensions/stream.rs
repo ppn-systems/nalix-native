@@ -4,8 +4,9 @@ use crate::abstractions::networking::message::FromPacket;
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::options::{CollectOptions, StreamOptions};
-use crate::sdk::transport::internal::core::Core;
-use crate::sdk::transport::internal::packet_routes::Route;
+use crate::sdk::transport::cancel_token::Cancellation;
+use crate::sdk::transport::internal::caller::Caller;
+use crate::sdk::transport::internal::packet_routes::{no_packet, CancelHandle, Route};
 
 /// Tells the last packet of a stream.
 type EndTest<T> = Box<dyn Fn(&T) -> bool + Send>;
@@ -15,6 +16,7 @@ type EndTest<T> = Box<dyn Fn(&T) -> bool + Send>;
 #[must_use = "a stream does nothing unless it is read"]
 pub struct PacketStream<T = Packet> {
     route: Route,
+    _cancellation: Option<Cancellation>,
     is_end: EndTest<T>,
     inactivity_timeout: Option<Duration>,
     done: bool,
@@ -26,12 +28,40 @@ impl<T: FromPacket> PacketStream<T> {
             return Ok(None);
         }
         let quiet = self.inactivity_timeout.and_then(|t| Instant::now().checked_add(t));
-        let result = self.route.receive(deadline.into_iter().chain(quiet).min()).and_then(T::from_packet);
+        let received = self.route.receive(deadline.into_iter().chain(quiet).min());
+        self.accept(received)
+    }
+
+    /// The next item, or None after the last one. Unlike the iterator it does not end the stream when nothing arrives
+    /// within `timeout`, which is DEADLINE_EXCEEDED: it can be read again.
+    pub fn next_timeout(&mut self, timeout: Duration) -> Result<Option<T>> {
+        if self.done {
+            return Ok(None);
+        }
+        match self.route.poll(Instant::now().checked_add(timeout)) {
+            Ok(None) => Err(no_packet()),
+            received => self.accept(received.and_then(|packet| packet.ok_or_else(no_packet))),
+        }
+    }
+
+    fn accept(&mut self, received: Result<Packet>) -> Result<Option<T>> {
+        let result = received.and_then(T::from_packet);
         self.done = match &result {
             Ok(item) => (self.is_end)(item),
             Err(_) => true,
         };
         result.map(Some)
+    }
+}
+
+impl<T> PacketStream<T> {
+    /// Ends the stream from another thread.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.route.cancel_handle()
+    }
+
+    pub(crate) fn into_route(self) -> Route {
+        self.route
     }
 }
 
@@ -56,24 +86,37 @@ impl<T: FromPacket> StreamShape<T> {
     }
 }
 
+impl StreamShape<Packet> {
+    pub fn raw(opcode: Option<u16>, is_end: impl Fn(&Packet) -> bool + Send + 'static) -> Self {
+        Self { opcode, is_end: Box::new(is_end) }
+    }
+}
+
 pub fn stream<T>(
-    core: &Core,
+    caller: Caller,
     request: Packet,
     options: &StreamOptions,
     shape: StreamShape<T>,
 ) -> Result<PacketStream<T>> {
-    core.wait_until_ready(Some(core.options.request_timeout))?;
-    let request = core.stamp(request);
+    caller.wait_until_ready(Some(caller.options.request_timeout))?;
+    let request = caller.stamp(request);
     let opcode = shape.opcode;
-    let route = core.routes.claim(&request, move |p| opcode.is_none_or(|o| o == p.opcode()));
-    core.transmit(&request, options.encrypt, |_| {})?;
-    Ok(PacketStream { route, is_end: shape.is_end, inactivity_timeout: options.inactivity_timeout, done: false })
+    let route = caller.routes.claim(&request, move |p| opcode.is_none_or(|o| o == p.opcode()));
+    let cancellation = caller.ends(&route);
+    caller.transmit(&request, options.encrypt)?;
+    Ok(PacketStream {
+        route,
+        _cancellation: cancellation,
+        is_end: shape.is_end,
+        inactivity_timeout: options.inactivity_timeout,
+        done: false,
+    })
 }
 
 /// Receives a whole stream, repeating the request when it did not complete in time. Every attempt gets a sequence id of
 /// its own, so packets of an abandoned one cannot mix in. Matches StreamExtensions.CollectStreamAsync.
 pub fn collect<T: FromPacket>(
-    core: &Core,
+    caller: Caller,
     request: Packet,
     options: &CollectOptions,
     shape: impl Fn() -> StreamShape<T>,
@@ -83,7 +126,7 @@ pub fn collect<T: FromPacket>(
     let mut attempt = 1;
     loop {
         let deadline = options.timeout.and_then(|t| Instant::now().checked_add(t));
-        match read_all(stream(core, request.clone(), &open, shape())?, deadline) {
+        match read_all(stream(caller, request.clone(), &open, shape())?, deadline) {
             Err(e) if is_timeout(&e) && attempt < options.max_attempts => attempt += 1,
             result => return result,
         }
@@ -113,7 +156,7 @@ pub struct StreamPart<'a> {
 /// Sends a request that is answered by one header packet and several streams, in any order. The header and each stream
 /// get `timeout` of their own. Matches HeaderStreamExtensions.RequestWithStreamAsync.
 pub fn request_with_streams(
-    core: &Core,
+    caller: Caller,
     request: Packet,
     header_opcode: u16,
     parts: &[StreamPart<'_>],
@@ -121,10 +164,11 @@ pub fn request_with_streams(
 ) -> Result<(Packet, Vec<Vec<Packet>>)> {
     let mut opcodes: Vec<u16> = parts.iter().map(|p| p.opcode).collect();
     opcodes.push(header_opcode);
-    core.wait_until_ready(Some(timeout))?;
-    let request = core.stamp(request);
-    let route = core.routes.claim(&request, move |p| opcodes.contains(&p.opcode()));
-    core.transmit(&request, None, |_| {})?;
+    caller.wait_until_ready(Some(timeout))?;
+    let request = caller.stamp(request);
+    let route = caller.routes.claim(&request, move |p| opcodes.contains(&p.opcode()));
+    let _cancellation = caller.ends(&route);
+    caller.transmit(&request, None)?;
 
     let mut header = None;
     let mut items = vec![Vec::new(); parts.len()];

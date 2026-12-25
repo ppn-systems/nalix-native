@@ -31,6 +31,11 @@ pub fn split(frame: &[u8], stream_id: u16) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Whether a transport frame carries only a part of a frame.
+pub(crate) fn is_chunk(frame: &[u8]) -> bool {
+    frame.len() >= FRAGMENT_HEADER_SIZE && frame[2] & flags::FRAGMENTED != 0
+}
+
 struct Stream {
     data: Vec<u8>,
     received: u16,
@@ -53,9 +58,15 @@ impl FragmentAssembler {
     /// Takes one transport frame. Returns it when it is not a chunk, the whole frame when it was the last chunk, and
     /// None while chunks are missing.
     pub fn add(&mut self, frame: Vec<u8>) -> Result<Option<Vec<u8>>> {
-        if frame.len() < FRAGMENT_HEADER_SIZE || frame[2] & flags::FRAGMENTED == 0 {
-            return Ok(Some(frame));
+        if is_chunk(&frame) {
+            self.add_chunk(&frame)
+        } else {
+            Ok(Some(frame))
         }
+    }
+
+    /// [`add`](Self::add) for a frame that [is a chunk](is_chunk).
+    pub(crate) fn add_chunk(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
         let field = |at: usize| u16::from_le_bytes([frame[at], frame[at + 1]]);
         let (id, index, total) = (field(6), field(8), field(10));
         if id == 0 || index >= total {

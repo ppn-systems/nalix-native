@@ -39,6 +39,29 @@ public sealed class RustCodecGeneratorTests
     }
 
     [Fact]
+    public void TheClient_LearnsWhichPacketsHaveATerminator()
+    {
+        WireType flag = new WireType.Scalar(ScalarKind.Bool);
+        PacketSchema query = Packets.Create("Query", 1);
+        PacketSchema item = Packets.Create("Item", 2, ("IsEndOfStream", flag));
+        PacketSchema page = Packets.Create("Page", 3, ("IsEndOfStream", flag), ("IsTerminator", flag));
+
+        Assert.EndsWith("nalix::packet_messages! {\n    Query,\n    ; stream:\n    Item,\n    ; stream_terminated:\n    Page,\n}\n",
+            Packets.Generate(_generator, "src/packets_client.rs", page, query, item), StringComparison.Ordinal);
+        Assert.EndsWith("nalix::packet_messages! {\n    Query,\n    ; stream_terminated:\n    Page,\n}\n",
+            Packets.Generate(_generator, "src/packets_client.rs", query, page), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnyPacket_HoldsThoseWithAnOpcode()
+    {
+        string module = Packets.Generate(_generator, "src/packets.rs", Packets.Create("Known", 1), Packets.Create("Free", 0));
+
+        Assert.Contains("pub enum AnyPacket {\n    Known(Known),\n}", module, StringComparison.Ordinal);
+        Assert.DoesNotContain("AnyPacket", Packets.Generate(_generator, "src/packets.rs", Packets.Create("Free", 0)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Enums_AreNumbersWithNames()
     {
         string module = Packets.Generate(_generator, "src/packets.rs",

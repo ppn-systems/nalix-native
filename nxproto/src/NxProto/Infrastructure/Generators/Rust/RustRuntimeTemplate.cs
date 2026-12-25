@@ -33,7 +33,7 @@ internal static class RustRuntimeTemplate
         pub enum PacketError {
             /// The buffer ends before the packet does.
             BufferTooSmall,
-            /// A length, count or marker has a value that no sender writes.
+            /// A length, count or marker has a value that no sender writes, or something follows the packet.
             Malformed,
         }
 
@@ -104,6 +104,11 @@ internal static class RustRuntimeTemplate
         }
 
         impl<'a> Reader<'a> {
+            /// Returns what was read, if that was everything.
+            fn end<T>(self, packet: T) -> Result<T, PacketError> {
+                if self.buf.is_empty() { Ok(packet) } else { Err(PacketError::Malformed) }
+            }
+
             fn slice(&mut self, size: usize) -> Result<&'a [u8], PacketError> {
                 if size > self.buf.len() {
                     return Err(PacketError::BufferTooSmall);

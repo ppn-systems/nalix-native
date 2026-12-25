@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 pub enum PacketError {
     /// The buffer ends before the packet does.
     BufferTooSmall,
-    /// A length, count or marker has a value that no sender writes.
+    /// A length, count or marker has a value that no sender writes, or something follows the packet.
     Malformed,
 }
 
@@ -67,6 +67,11 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Returns what was read, if that was everything.
+    fn end<T>(self, packet: T) -> Result<T, PacketError> {
+        if self.buf.is_empty() { Ok(packet) } else { Err(PacketError::Malformed) }
+    }
+
     fn slice(&mut self, size: usize) -> Result<&'a [u8], PacketError> {
         if size > self.buf.len() {
             return Err(PacketError::BufferTooSmall);
@@ -152,14 +157,18 @@ impl PacketHeader {
     }
 }
 
-/// As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream.
+/// As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int16 value + bool terminator + a zero + bool end of stream. The first four bytes of a packet with a value are the same as those of an int32, which is what the clients read without generated code.
 ///
 /// CountPacket: 11 bytes, opcode 0x7202.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CountPacket {
     pub header: PacketHeader,
     /// The number asked for, or the number of this packet from 0.
-    pub value: i32,
+    pub value: i16,
+    /// Whether this is not a number but only the end of a stream that has none.
+    pub is_terminator: bool,
+    /// Always 0.
+    pub reserved: u8,
     /// Set by the host on the last packet.
     pub is_end_of_stream: bool,
 }
@@ -169,6 +178,8 @@ impl Default for CountPacket {
         Self {
             header: PacketHeader { opcode: Self::OPCODE, ..Default::default() },
             value: Default::default(),
+            is_terminator: Default::default(),
+            reserved: Default::default(),
             is_end_of_stream: Default::default(),
         }
     }
@@ -186,14 +197,18 @@ impl CountPacket {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
         w.put(&self.header.to_bytes())?;
         w.put(&self.value.to_le_bytes())?;
+        w.put(&[self.is_terminator as u8])?;
+        w.put(&self.reserved.to_le_bytes())?;
         w.put(&[self.is_end_of_stream as u8])?;
         Ok(())
     }
@@ -201,7 +216,9 @@ impl CountPacket {
     fn read(r: &mut Reader<'_>) -> Result<Self, PacketError> {
         Ok(Self {
             header: PacketHeader::from_bytes(r.take()?),
-            value: i32::from_le_bytes(r.take()?),
+            value: i16::from_le_bytes(r.take()?),
+            is_terminator: r.take::<1>()? != [0],
+            reserved: u8::from_le_bytes(r.take()?),
             is_end_of_stream: r.take::<1>()? != [0],
         })
     }
@@ -238,9 +255,11 @@ impl EchoPacket {
         Ok(w.offset)
     }
 
-    /// Reads a packet from the start of `buf`.
+    /// Reads the packet in `buf`. Nothing may follow it there.
     pub fn decode(buf: &[u8]) -> Result<Self, PacketError> {
-        Self::read(&mut Reader { buf })
+        let mut r = Reader { buf };
+        let packet = Self::read(&mut r)?;
+        r.end(packet)
     }
 
     fn write(&self, w: &mut Writer<'_>) -> Result<(), PacketError> {
@@ -254,6 +273,44 @@ impl EchoPacket {
             header: PacketHeader::from_bytes(r.take()?),
             data: r.bytes()?,
         })
+    }
+}
+
+/// Any of the packets that have an opcode.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum AnyPacket {
+    CountPacket(CountPacket),
+    EchoPacket(EchoPacket),
+}
+
+impl AnyPacket {
+    /// Reads the packet in `buf`, whichever it is. None when the opcode is that of no packet here.
+    pub fn decode(buf: &[u8]) -> Result<Option<Self>, PacketError> {
+        Ok(Some(match PacketHeader::decode(buf)?.opcode {
+            CountPacket::OPCODE => Self::CountPacket(CountPacket::decode(buf)?),
+            EchoPacket::OPCODE => Self::EchoPacket(EchoPacket::decode(buf)?),
+            _ => return Ok(None),
+        }))
+    }
+
+    pub fn opcode(&self) -> u16 {
+        match self {
+            Self::CountPacket(_) => CountPacket::OPCODE,
+            Self::EchoPacket(_) => EchoPacket::OPCODE,
+        }
+    }
+}
+
+impl From<CountPacket> for AnyPacket {
+    fn from(packet: CountPacket) -> Self {
+        Self::CountPacket(packet)
+    }
+}
+
+impl From<EchoPacket> for AnyPacket {
+    fn from(packet: EchoPacket) -> Self {
+        Self::EchoPacket(packet)
     }
 }
 

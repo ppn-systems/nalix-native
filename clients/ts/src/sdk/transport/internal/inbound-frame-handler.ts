@@ -29,13 +29,13 @@ export class InboundFrameHandler {
     let seq: number | undefined;
     let counter: SequenceCounter;
     try {
+      raw = Packet.decode(buffer); // first, so that the request it answers fails with the reason
       if (buffer.length > this._maxMessageSize) {
         throw new NalixStatus(
           StatusCode.RESOURCE_EXHAUSTED,
           `Inbound frame of ${buffer.length} bytes exceeds maxMessageSize ${this._maxMessageSize}`
         );
       }
-      raw = Packet.decode(buffer);
       ({ packet, seq, counter } = this.open(raw));
     } catch (err: unknown) {
       this.reportFailure(err, raw);

@@ -1,0 +1,38 @@
+[build-system]
+# Older ones do not tell PyO3 0.30 that it builds an extension module.
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "nalix"
+description = "Client for Nalix hosts, built on the native Rust core"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+# scripts/package-python.py puts them here.
+license-files = ["LICENSE*", "THIRD-PARTY-LICENSES*"]
+authors = [{ name = "PPN Systems" }]
+keywords = ["nalix", "networking", "websocket", "client", "realtime"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: System :: Networking",
+  "Typing :: Typed",
+]
+# The version is that of Cargo.toml.
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/ppn-systems/nalix-native"
+Guide = "https://github.com/ppn-systems/nalix-native/blob/main/docs/guides/python.md"
+
+[tool.maturin]
+python-source = "python"
+module-name = "nalix._nalix"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["python", "tests"]

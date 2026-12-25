@@ -5,9 +5,11 @@
 ```mermaid
 graph LR
     Contracts["C# packet contracts"] --> NxProto
-    NxProto --> Codecs["Codecs in C, Rust, TypeScript"]
+    NxProto --> Codecs["Codecs in C, Rust, TypeScript, Python"]
     Codecs --> App["Your application"]
     App --> Native["clients/native<br/>Rust, or the C ABI"]
+    App --> Python["clients/python<br/>Python"]
+    Python --> Native
     App --> TS["clients/ts<br/>browsers, Node.js"]
     Native -- "TCP, WebSocket" --> Host["Nalix host (.NET)"]
     TS -- "WebSocket" --> Host
@@ -29,6 +31,10 @@ only those above it. In TypeScript a test enforces this.
 | `codec` | `Nalix.Codec` | Protocol frames, LZ4, ciphers, key schedule |
 | `sdk` | `Nalix.SDK` | Options, sessions and their extensions: handshake, resume, rekey, time sync |
 | `ffi` (native only) | - | The C ABI. It translates and decides nothing. |
+
+The Python client is no third implementation. It compiles the native client into a Python module with
+[PyO3](https://pyo3.rs) and calls it directly, not through the C ABI. It translates and decides nothing: waits release the
+GIL, and Python callbacks, filters and hooks run where the native client calls them.
 
 To extend the native client:
 
@@ -94,4 +100,4 @@ To extend NxProto:
 | Units | Next to each project |
 | Wire format | `nxproto/tests/NxProto.Tests/Conformance`: generated code and Nalix read and write the same random packets, damaged ones included |
 | Transforms and keys | [`tests/vectors`](../tests/README.md#vectors): LZ4, ciphers, handshake and proof of work against what Nalix wrote |
-| Sessions | [`tests/Nalix.InteropHost`](../tests): both clients and the C ABI against a real Nalix host |
+| Sessions | [`tests/Nalix.InteropHost`](../tests): the clients and the C ABI against a real Nalix host |

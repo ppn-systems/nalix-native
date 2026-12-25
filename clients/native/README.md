@@ -11,8 +11,8 @@ One client core for every native platform. It is written once in Rust and used i
 | Transports | `tcp://`, `ws://`, `wss://` (rustls, no OpenSSL) |
 | Security | X25519 handshake, pinned key or trust on first use, proof of work, ChaCha20-Poly1305 and Salsa20-Poly1305, replay window, rekey |
 | Sessions | Resume, keep-alive, ping, time sync, reconnects with hooks to log in again |
-| Requests | Concurrent, with retries, a deadline and the retry hints of the server |
-| Many replies | Streams |
+| Requests | Concurrent, with retries, a deadline, the retry hints of the server, and tokens to cancel them |
+| Many replies | Streams that can be cancelled |
 | Pushes | Callbacks, channels, waiting for one packet |
 | Packets | The types [NxProto](../../nxproto) generates, or raw ones |
 

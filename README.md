@@ -17,8 +17,9 @@ hosts, with the same sessions, security and packet types as the C# SDK.
 | Project | What it is | For |
 | :--- | :--- | :--- |
 | [Native client](clients/native) | One core written in Rust, with a C ABI | Rust, C, C++, Go, Swift, Kotlin and others, on Linux, Windows, macOS, Android and iOS |
+| [Python client](clients/python) | `nalix`, the Rust core as a Python package | Python 3.10 and later, with threads or `asyncio` |
 | [TypeScript client](clients/ts) | `@ppnsys/nalix-sdk` | Browsers and Node.js |
-| [NxProto](nxproto) | A code generator | Turning C# packet contracts into C, Rust and TypeScript |
+| [NxProto](nxproto) | A code generator | Turning C# packet contracts into C, Rust, Python and TypeScript |
 
 ## What the clients do
 
@@ -36,6 +37,7 @@ They speak the protocol of **Nalix 14.4.5** and are tested against a real host. 
 | :--- | :--- |
 | connect from a web page or Node.js | [TypeScript guide](docs/guides/typescript.md) |
 | connect from Rust | [Rust guide](docs/guides/rust.md) |
+| connect from Python | [Python guide](docs/guides/python.md) |
 | connect from C or another language | [C guide](docs/guides/c.md) |
 | generate code from your C# packets | [NxProto guide](docs/guides/nxproto.md) |
 | understand the design or the protocol | [Documentation](docs/README.md) |

@@ -36,6 +36,9 @@ export class PacketHeader {
 /** What a new packet can start with: any of its properties. */
 export type PacketInit<T> = Partial<Omit<T, "encode">>;
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
 /** Writes little-endian values into a buffer that grows. */
 class WireWriter {
   private buffer: Uint8Array;
@@ -64,8 +67,10 @@ class WireWriter {
   public float64(value: number): void { const at = this.claim(8); this.view.setFloat64(at, value, true); }
 
   public header(value: PacketHeader): void {
-    const at = this.claim(PacketHeader.SIZE);
-    value.encode(this.buffer, at);
+    this.uint16(value.opcode);
+    this.uint8(value.flags);
+    this.uint8(value.priority);
+    this.uint16(value.sequenceId);
   }
 
   public fixed(value: Uint8Array, size: number): void {
@@ -81,7 +86,12 @@ class WireWriter {
   }
 
   public text(value: string): void {
-    this.binary(new TextEncoder().encode(value));
+    // Encodes in place. A unit of UTF-16 takes up to three bytes of UTF-8; what is not needed is given back.
+    const text = `${value ?? ""}`; // plain JavaScript may pass a number, which has no length
+    const at = this.claim(4 + 3 * text.length);
+    const size = encoder.encodeInto(text, this.buffer.subarray(at + 4)).written!;
+    this.view.setInt32(at, size, true);
+    this.offset = at + 4 + size;
   }
 
   public sequence<T>(items: readonly T[], write: (item: T) => void): void {
@@ -98,7 +108,8 @@ class WireWriter {
   }
 
   public skip(size: number): void {
-    this.claim(size);
+    const at = this.claim(size);
+    this.buffer.fill(0, at, at + size);
   }
 
   public optional<T>(value: T | null, write: (value: T) => void): void {
@@ -138,6 +149,15 @@ class WireReader {
     this.view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   }
 
+  /** Returns what was read, if that was everything. */
+  public end<T>(packet: T): T {
+    const left = this.buffer.byteLength - this.offset;
+    if (left > 0) {
+      throw new RangeError(`Malformed packet: ${left} bytes follow it`);
+    }
+    return packet;
+  }
+
   public bool(): boolean { return this.uint8() !== 0; }
   public uint8(): number { return this.view.getUint8(this.claim(1)); }
   public int8(): number { return this.view.getInt8(this.claim(1)); }
@@ -151,7 +171,7 @@ class WireReader {
   public float64(): number { return this.view.getFloat64(this.claim(8), true); }
 
   public header(): PacketHeader {
-    return PacketHeader.decode(this.buffer, this.claim(PacketHeader.SIZE));
+    return new PacketHeader(this.uint16(), this.uint8(), this.uint8(), this.uint16());
   }
 
   public fixed(size: number): Uint8Array {
@@ -164,11 +184,15 @@ class WireReader {
   }
 
   public text(): string {
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.binary());
+    return decoder.decode(this.binary());
   }
 
   public sequence<T>(elementSize: number, read: () => T): T[] {
-    return Array.from({ length: this.length(elementSize) }, () => read());
+    const items: T[] = [];
+    for (let left = this.length(elementSize); left > 0; left--) {
+      items.push(read());
+    }
+    return items;
   }
 
   public map<K, V>(entrySize: number, readKey: () => K, readValue: () => V): Map<K, V> {
@@ -208,7 +232,7 @@ class WireReader {
 }
 
 /**
- * As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int32 value + bool end of stream.
+ * As a request, how many of these to stream back; as a reply, which one it is. Payload on the wire: int16 value + bool terminator + a zero + bool end of stream. The first four bytes of a packet with a value are the same as those of an int32, which is what the clients read without generated code.
  *
  * CountPacket: 11 bytes, opcode 0x7202.
  */
@@ -220,6 +244,10 @@ export class CountPacket {
   public header: PacketHeader;
   /** The number asked for, or the number of this packet from 0. */
   public value: number;
+  /** Whether this is not a number but only the end of a stream that has none. */
+  public isTerminator: boolean;
+  /** Always 0. */
+  public reserved: number;
   /** Set by the host on the last packet. */
   public isEndOfStream: boolean;
 
@@ -227,24 +255,31 @@ export class CountPacket {
   constructor(init: PacketInit<CountPacket> = {}) {
     this.header = init.header ?? new PacketHeader(CountPacket.OPCODE);
     this.value = init.value ?? 0;
+    this.isTerminator = init.isTerminator ?? false;
+    this.reserved = init.reserved ?? 0;
     this.isEndOfStream = init.isEndOfStream ?? false;
   }
 
   public encode(): Uint8Array {
     const w = new WireWriter(CountPacket.MIN_SIZE);
     w.header(this.header);
-    w.int32(this.value);
+    w.int16(this.value);
+    w.bool(this.isTerminator);
+    w.uint8(this.reserved);
     w.bool(this.isEndOfStream);
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): CountPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new CountPacket({
+    return r.end(new CountPacket({
       header: r.header(),
-      value: r.int32(),
+      value: r.int16(),
+      isTerminator: r.bool(),
+      reserved: r.uint8(),
       isEndOfStream: r.bool(),
-    });
+    }));
   }
 }
 
@@ -275,11 +310,27 @@ export class EchoPacket {
     return w.finish();
   }
 
+  /** Reads the packet in `raw`. Nothing may follow it there. */
   public static decode(raw: Uint8Array | ArrayBuffer): EchoPacket {
     const r = new WireReader(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
-    return new EchoPacket({
+    return r.end(new EchoPacket({
       header: r.header(),
       data: r.binary(),
-    });
+    }));
+  }
+}
+
+/** Any of the packets that have an opcode. */
+export type AnyPacket =
+  | CountPacket
+  | EchoPacket;
+
+/** Reads the packet in `raw`, whichever it is. Returns undefined when the opcode is that of no packet here. */
+export function decodePacket(raw: Uint8Array | ArrayBuffer): AnyPacket | undefined {
+  const data = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  switch (new WireReader(data).header().opcode) {
+    case CountPacket.OPCODE: return CountPacket.decode(data);
+    case EchoPacket.OPCODE: return EchoPacket.decode(data);
+    default: return undefined;
   }
 }

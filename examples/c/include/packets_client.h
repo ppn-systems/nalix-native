@@ -15,7 +15,7 @@ extern "C" {
 // *_request  Sends the packet and waits for the reply: read it with *_read, then call nalix_packet_free.
 // *_stream   Sends the packet, which many packets answer: read them with *_next, then call nalix_stream_close.
 // *_read     Reads a received packet. NALIX_INVALID_ARGUMENT when it is another one, NALIX_DATA_LOSS when it is
-//            malformed.
+//            malformed or longer than the packet.
 // *_next     Waits for the next packet of a stream and reads it.
 //
 // A packet that was read is released with its *_free, where there is one; after a failure it owns nothing.
@@ -56,6 +56,18 @@ nalix_status_t sensor_reading_request(nalix_session_t* session, const SensorRead
 nalix_status_t sensor_reading_stream(nalix_session_t* session, const SensorReading* pkt, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
 nalix_status_t sensor_reading_read(SensorReading* pkt, const nalix_packet_t* received);
 nalix_status_t sensor_reading_next(SensorReading* pkt, nalix_stream_t* stream);
+
+// The calls of the services. A reply is read already, and empty after a failure. Read a stream with the *_next of its
+// packets and close it.
+
+/** What a client can ask of the chat. */
+
+/** Signs a user in. */
+nalix_status_t chat_client_login(nalix_session_t* session, const LoginRequest* message, uint32_t timeout_ms, LoginReply* reply);
+/** Returns older messages, the newest first. */
+nalix_status_t chat_client_history(nalix_session_t* session, const HistoryQuery* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
+/** Shows a message to everyone. */
+nalix_status_t chat_client_post(nalix_session_t* session, const ChatMessage* message);
 
 #ifdef __cplusplus
 }

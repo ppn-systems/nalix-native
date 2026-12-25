@@ -4,11 +4,48 @@
 //! Lets sessions of the crate `nalix-native` send and receive the packets. Declare it next to them:
 //! `mod packets; mod packets_client;`
 #![cfg_attr(rustfmt, rustfmt_skip)]
+#![allow(dead_code, clippy::new_ret_no_self, clippy::wrong_self_convention)]
 
 use super::packets::*;
 
 nalix::packet_messages! {
     EchoPacket,
-    ; stream:
+    ; stream_terminated:
     CountPacket,
+}
+
+/// What the handlers of this host answer.
+#[derive(Clone, Copy)]
+pub struct InteropClient<'a>(pub &'a nalix::Session);
+
+impl InteropClient<'_> {
+    /// Returns the same bytes.
+    pub fn echo(&self, message: &EchoPacket) -> nalix::Result<EchoPacket> {
+        self.0.request(message)
+    }
+
+    /// `echo` with options.
+    pub fn echo_with(&self, message: &EchoPacket, options: &nalix::RequestOptions) -> nalix::Result<EchoPacket> {
+        self.0.request_with(message, options)
+    }
+
+    /// Counts from 0 up to the number asked for.
+    pub fn count(&self, message: &CountPacket) -> nalix::Result<nalix::PacketStream<CountPacket>> {
+        self.0.stream(message)
+    }
+
+    /// `count` with options.
+    pub fn count_with(&self, message: &CountPacket, options: &nalix::StreamOptions) -> nalix::Result<nalix::PacketStream<CountPacket>> {
+        self.0.stream_with(message, options)
+    }
+
+    /// Sends bytes and waits for nothing. They come back all the same.
+    pub fn post(&self, message: &EchoPacket) -> nalix::Result<u16> {
+        self.0.send(message)
+    }
+
+    /// `post` with a say in whether the packet is encrypted.
+    pub fn post_with(&self, message: &EchoPacket, encrypt: bool) -> nalix::Result<u16> {
+        self.0.send_with(message, encrypt)
+    }
 }

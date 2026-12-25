@@ -69,7 +69,10 @@ nalix_status_t count_packet_read(CountPacket* pkt, const nalix_packet_t* receive
     NxFrame frame;
     nalix_status_t status = nx_receive(received, COUNT_PACKET_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (count_packet_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (count_packet_decode(pkt, frame.data, frame.size) != frame.size) {
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -135,7 +138,11 @@ nalix_status_t echo_packet_read(EchoPacket* pkt, const nalix_packet_t* received)
     NxFrame frame;
     nalix_status_t status = nx_receive(received, ECHO_PACKET_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (echo_packet_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (echo_packet_decode(pkt, frame.data, frame.size) != frame.size) {
+        echo_packet_free(pkt);
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -150,4 +157,26 @@ nalix_status_t echo_packet_next(EchoPacket* pkt, nalix_stream_t* stream)
     status = echo_packet_read(pkt, &received);
     nalix_packet_free(&received);
     return status;
+}
+
+nalix_status_t interop_client_echo(nalix_session_t* session, const EchoPacket* message, uint32_t timeout_ms, EchoPacket* reply)
+{
+    if (!reply) return NALIX_INVALID_ARGUMENT;
+    nalix_packet_t received;
+    nalix_status_t status = echo_packet_request(session, message, timeout_ms, &received);
+    memset(reply, 0, sizeof(*reply)); // only now: it may be the message
+    if (status != NALIX_OK) return status;
+    status = echo_packet_read(reply, &received);
+    nalix_packet_free(&received);
+    return status;
+}
+
+nalix_status_t interop_client_count(nalix_session_t* session, const CountPacket* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out)
+{
+    return count_packet_stream(session, message, inactivity_timeout_ms, out);
+}
+
+nalix_status_t interop_client_post(nalix_session_t* session, const EchoPacket* message)
+{
+    return echo_packet_send(session, message);
 }

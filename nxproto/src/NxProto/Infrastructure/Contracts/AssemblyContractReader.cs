@@ -17,7 +17,7 @@ public sealed class AssemblyContractReader : IContractReader
     public bool CanRead(string path) => Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<PacketContract>> ReadAsync(string path, CancellationToken cancellationToken = default)
+    public async Task<ContractSet> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
         string runtime = await DotnetCommand.FindRuntimeAsync(cancellationToken).ConfigureAwait(false);
         return Read(path, runtime);
@@ -27,7 +27,7 @@ public sealed class AssemblyContractReader : IContractReader
     /// <param name="path">Path of the assembly.</param>
     /// <param name="runtime">Folder with the assemblies of .NET.</param>
     /// <exception cref="InvalidOperationException">Assemblies it depends on are missing.</exception>
-    public static List<PacketContract> Read(string path, string runtime)
+    public static ContractSet Read(string path, string runtime)
     {
         ArgumentNullException.ThrowIfNull(path);
 
@@ -43,12 +43,13 @@ public sealed class AssemblyContractReader : IContractReader
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary, metadataImportOptions: MetadataImportOptions.All));
 
-        return compilation.GetAssemblyOrModuleSymbol(assembly) is IAssemblySymbol symbol
-            ? SymbolContractReader.Read(
-                compilation,
-                TypesIn(symbol.GlobalNamespace).OrderBy(type => type.MetadataToken),
-                "Put the assemblies it depends on next to it with 'dotnet publish', or read the project instead.")
-            : throw new InvalidOperationException($"'{path}' is not a .NET assembly.");
+        if (compilation.GetAssemblyOrModuleSymbol(assembly) is not IAssemblySymbol symbol)
+        {
+            throw new InvalidOperationException($"'{path}' is not a .NET assembly.");
+        }
+        const string Advice = "Put the assemblies it depends on next to it with 'dotnet publish', or read the project instead.";
+        INamedTypeSymbol[] types = [.. TypesIn(symbol.GlobalNamespace).OrderBy(type => type.MetadataToken)];
+        return new ContractSet(SymbolContractReader.Read(compilation, types, Advice), SymbolServiceReader.Read(types, Advice));
     }
 
     private static PortableExecutableReference CreateReference(string path)

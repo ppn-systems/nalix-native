@@ -11,14 +11,18 @@ namespace Nalix.InteropHost.Handlers;
 [PacketHandler("Interop.Count")]
 public static class CountHandlers
 {
-    /// <summary>The host marks the last packet itself.</summary>
+    /// <summary>The host marks the last packet itself, but sends nothing when there is none.</summary>
     [PacketPermission(PermissionLevel.NONE)]
     [PacketOpcode(0x7202)]
     public static async IAsyncEnumerable<CountPacket> CountAsync(IPacketContext<CountPacket> context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        int count = context.Packet.Value;
-        for (int i = 0; i < count; i++)
+        short count = context.Packet.Value;
+        if (count <= 0)
+        {
+            yield return new CountPacket { IsEndOfStream = true, IsTerminator = true };
+        }
+        for (short i = 0; i < count; i++)
         {
             await Task.Yield();
             yield return new CountPacket { Value = i };

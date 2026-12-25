@@ -8,7 +8,7 @@ using NxProto.Domain.Schemas;
 namespace NxProto.Application;
 
 /// <summary>
-/// Reads contracts once and writes the codecs of every target.
+/// Reads contracts once and writes or checks the codecs of every target.
 /// </summary>
 public sealed class CodecGenerationService(
     IReadOnlyList<IContractReader> readers,
@@ -16,31 +16,16 @@ public sealed class CodecGenerationService(
     IFileStore files)
 {
     /// <summary>
-    /// Generates code for the contracts in the file at <paramref name="contractsPath"/>. Nothing is written unless every
-    /// file could be generated.
+    /// Generates code for the contracts in the given files, all together. Nothing is written unless every file could be
+    /// generated.
     /// </summary>
-    /// <exception cref="NotSupportedException">There is no reader for the file, or no generator for a target.</exception>
+    /// <exception cref="NotSupportedException">There is no reader for a file, or no generator for a target.</exception>
     /// <exception cref="InvalidContractException">The contracts cannot be generated correctly.</exception>
     public async Task<GenerationReport> GenerateAsync(
-        string contractsPath, IReadOnlyList<CodecTarget> targets, CancellationToken cancellationToken = default)
+        IReadOnlyList<string> contracts, IReadOnlyList<CodecTarget> targets, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(contractsPath);
-        ArgumentNullException.ThrowIfNull(targets);
-
-        IContractReader reader = readers.FirstOrDefault(r => r.CanRead(contractsPath))
-            ?? throw new NotSupportedException($"'{contractsPath}' is neither a C# project nor an assembly.");
-        (CodecTarget Target, ICodecGenerator Generator)[] jobs = [.. targets.Select(t => (t, FindGenerator(t.GeneratorId)))];
-
-        List<PacketSchema> packets = PacketSchemaFactory.Create(
-            await reader.ReadAsync(contractsPath, cancellationToken).ConfigureAwait(false));
-        if (packets.Count == 0)
-        {
-            throw new InvalidContractException([$"'{contractsPath}' has no class with [Packet]"]);
-        }
-        (CodecTarget Target, string Language, IReadOnlyList<GeneratedFile> Files)[] results =
-            [.. jobs.Select(j => (j.Target, j.Generator.Language, j.Generator.Generate(packets)))];
-
-        foreach ((CodecTarget target, _, IReadOnlyList<GeneratedFile> generated) in results)
+        Generation generation = await this.RunAsync(contracts, targets, cancellationToken).ConfigureAwait(false);
+        foreach ((CodecTarget target, _, IReadOnlyList<GeneratedFile> generated) in generation.Results)
         {
             foreach (GeneratedFile file in generated)
             {
@@ -49,10 +34,76 @@ public sealed class CodecGenerationService(
         }
 
         return new GenerationReport(
-            packets.Count,
-            [.. results.Select(r => new GeneratedOutput(r.Language, r.Target.Directory, [.. r.Files.Select(f => f.Path)]))]);
+            generation.PacketCount,
+            [.. generation.Results.Select(r => new GeneratedOutput(r.Language, r.Target.Directory, [.. r.Files.Select(f => f.Path)]))],
+            generation.LeftOutProjects);
     }
+
+    /// <summary>
+    /// Finds files that <see cref="GenerateAsync"/> would change, and writes nothing. How lines end makes no difference, as
+    /// Git may change it.
+    /// </summary>
+    /// <exception cref="NotSupportedException">There is no reader for a file, or no generator for a target.</exception>
+    /// <exception cref="InvalidContractException">The contracts cannot be generated correctly.</exception>
+    public async Task<CheckReport> CheckAsync(
+        IReadOnlyList<string> contracts, IReadOnlyList<CodecTarget> targets, CancellationToken cancellationToken = default)
+    {
+        Generation generation = await this.RunAsync(contracts, targets, cancellationToken).ConfigureAwait(false);
+        List<OutdatedFile> outdated = [];
+        foreach ((CodecTarget target, _, IReadOnlyList<GeneratedFile> generated) in generation.Results)
+        {
+            foreach (GeneratedFile file in generated)
+            {
+                string? existing = await files.ReadAsync(target.Directory, file.Path, cancellationToken).ConfigureAwait(false);
+                if (existing?.ReplaceLineEndings("\n") != file.Content.ReplaceLineEndings("\n"))
+                {
+                    outdated.Add(new OutdatedFile(Path.Combine(target.Directory, file.Path), existing is null));
+                }
+            }
+        }
+        return new CheckReport(generation.PacketCount, outdated, generation.LeftOutProjects);
+    }
+
+    private async Task<Generation> RunAsync(
+        IReadOnlyList<string> contracts, IReadOnlyList<CodecTarget> targets, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(contracts);
+        ArgumentNullException.ThrowIfNull(targets);
+
+        // The same file twice would clash with itself.
+        (string Path, IContractReader Reader)[] sources = [.. contracts.DistinctBy(Path.GetFullPath).Select(path => (path, this.FindReader(path)))];
+        (CodecTarget Target, ICodecGenerator Generator)[] jobs = [.. targets.Select(t => (t, this.FindGenerator(t.GeneratorId)))];
+
+        List<PacketContract> declared = [];
+        List<ServiceContract> services = [];
+        List<string> others = [];
+        foreach ((string path, IContractReader reader) in sources)
+        {
+            ContractSet set = await reader.ReadAsync(path, cancellationToken).ConfigureAwait(false);
+            if (set.Packets.Count == 0 && set.Services.Count == 0)
+            {
+                throw new InvalidContractException([$"'{path}' has no class with [Packet]"]);
+            }
+            declared.AddRange(set.Packets);
+            services.AddRange(set.Services);
+            others.AddRange(set.OtherProjects);
+        }
+
+        (List<PacketSchema> packets, List<ServiceSchema> calls) = PacketSchemaFactory.Create(declared, services);
+        return new Generation(
+            packets.Count,
+            [.. jobs.Select(j => (j.Target, j.Generator.Language, j.Generator.Generate(packets, calls)))],
+            [.. others.Distinct().Except(sources.Select(s => Path.GetFullPath(s.Path)))]);
+    }
+
+    private IContractReader FindReader(string path) => readers.FirstOrDefault(r => r.CanRead(path))
+        ?? throw new NotSupportedException($"'{path}' is neither a C# project nor an assembly.");
 
     private ICodecGenerator FindGenerator(string id) => generators.FirstOrDefault(g => g.Id == id)
         ?? throw new NotSupportedException($"There is no generator for '{id}'.");
+
+    private sealed record Generation(
+        int PacketCount,
+        IReadOnlyList<(CodecTarget Target, string Language, IReadOnlyList<GeneratedFile> Files)> Results,
+        IReadOnlyList<string> LeftOutProjects);
 }

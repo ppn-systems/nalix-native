@@ -49,7 +49,7 @@ async function count(session: WebSocketSession, n: number): Promise<void> {
 
 test('interop: handshake, echo, rekey, cipher update and resume against a Nalix host', { skip: !url }, async () => {
   let trusted: Uint8Array | undefined;
-  const first = new WebSocketSession({ url: url!, maxMessageSize: 1024 * 1024, compressionThreshold: 1, onServerKeyTrusted: (key) => (trusted = key) });
+  const first = new WebSocketSession({ url: url!, compressionThreshold: 1, onServerKeyTrusted: (key) => (trusted = key) });
   await first.connect();
   assert.equal((await first.connectWithResume()).resumed, false);
   assert.equal(trusted?.length, 32);
@@ -70,6 +70,8 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   query.value = 50;
   const items = await first.collectStream(query, CountPacket);
   assert.deepEqual(items.map((i) => i.value), Array.from({ length: 50 }, (_, i) => i));
+  query.value = 0;
+  assert.deepEqual(await first.collectStream(query, CountPacket), []); // the host sends a terminator only
   assert.ok((await first.ping()) >= 0);
   assert.ok(Math.abs((await first.syncTime()).offsetMs) < 5000);
 
@@ -86,4 +88,17 @@ test('interop: handshake, echo, rekey, cipher update and resume against a Nalix 
   await echo(second, new Uint8Array([8]));
   await second.disconnectGracefully();
   assert.equal(second.state, ConnectivityState.SHUTDOWN);
+});
+
+test('interop: a request made as soon as a lost connection is open again waits for the resume', { skip: !url }, async () => {
+  const session = await WebSocketSession.connect({ url: url!, autoReconnect: true, reconnectIntervalMs: 5 });
+  const payload = echoPayload(new Uint8Array([1, 2, 3]));
+  const early = new Promise<Packet>((resolve, reject) =>
+    session.onStateChange((state) => {
+      if (state === ConnectivityState.READY) session.request(ECHO, payload, { timeoutMs: 3000 }).then(resolve, reject);
+    })
+  );
+  (session as any)._connection._ws.close();
+  assert.deepEqual((await early).payload, payload);
+  await session.disconnect();
 });

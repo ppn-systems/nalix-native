@@ -1,6 +1,6 @@
 [package]
 name = "nalix-native"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["PPN Systems"]
@@ -20,7 +20,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [features]
 default = ["tls"]
 # wss:// URLs. Without it only ws:// and tcp:// work and the crate has no C or assembly dependency.
-tls = ["dep:rustls", "dep:webpki-roots"]
+tls = ["dep:ring", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
@@ -29,6 +29,8 @@ hmac = "0.12"
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 poly1305 = "0.8"
 polling = "3.7"
+# What rustls uses anyway. With it small packets are encrypted several times faster than in pure Rust.
+ring = { version = "0.17", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 salsa20 = "0.10"
 sha3 = "0.10"

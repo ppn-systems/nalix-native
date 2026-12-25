@@ -13,7 +13,10 @@ namespace NxProto.Infrastructure.Contracts;
 /// </summary>
 internal sealed class ProjectLoader
 {
-    private readonly Dictionary<string, CSharpCompilation> _loaded = [];
+    private readonly Dictionary<(string Path, string Framework), CSharpCompilation> _loaded = [];
+
+    /// <summary>The projects loaded so far, with their full paths.</summary>
+    public IEnumerable<(string Path, CSharpCompilation Compilation)> Loaded => _loaded.Select(p => (p.Key.Path, p.Value));
 
     /// <summary>Returns the compilation of a project. Projects it refers to are loaded from source, too.</summary>
     /// <exception cref="InvalidOperationException">MSBuild cannot evaluate the project.</exception>
@@ -23,11 +26,10 @@ internal sealed class ProjectLoader
     {
         path = Path.GetFullPath(path);
         framework ??= await ChooseFrameworkAsync(path, cancellationToken).ConfigureAwait(false);
-        string key = $"{path}|{framework}";
-        if (!_loaded.TryGetValue(key, out CSharpCompilation? compilation))
+        if (!_loaded.TryGetValue((path, framework), out CSharpCompilation? compilation))
         {
             compilation = await CompileAsync(path, framework, cancellationToken).ConfigureAwait(false);
-            _loaded.Add(key, compilation);
+            _loaded.Add((path, framework), compilation);
         }
         return compilation;
     }

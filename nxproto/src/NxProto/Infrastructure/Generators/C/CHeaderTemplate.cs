@@ -21,6 +21,7 @@ internal static class CHeaderTemplate
         {
             WritePacket(code, packet);
         }
+        WriteAnyPacket(code, PacketSchema.WithOpcode(packets));
 
         return code.AppendLine("""
             #ifdef __cplusplus
@@ -146,7 +147,8 @@ internal static class CHeaderTemplate
             // *_encode returns the number of bytes written, or 0 when the buffer is too small or a value is invalid.
             // *_size returns the number of bytes that *_encode needs, or 0 when a value is invalid.
             // *_decode overwrites the packet and returns the number of bytes read, or 0 when the data is incomplete
-            // or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one.
+            // or malformed; the packet then owns nothing. Otherwise release it with *_free, where there is one. Hosts
+            // refuse data that goes on after the packet: compare the result with buf_size to do the same.
             size_t packet_header_encode(const PacketHeader* header, uint8_t* buf, size_t buf_size);
             size_t packet_header_decode(PacketHeader* header, const uint8_t* buf, size_t buf_size);
 
@@ -219,7 +221,7 @@ internal static class CHeaderTemplate
         return value.ToString(CultureInfo.InvariantCulture) + suffix;
     }
 
-    private static void WriteSummary(CodeBuilder code, string summary, string indent)
+    public static void WriteSummary(CodeBuilder code, string summary, string indent)
     {
         if (summary.Length > 0)
         {
@@ -271,6 +273,38 @@ internal static class CHeaderTemplate
         _ = code.AppendLine($"}} {name};");
     }
 
+    private static void WriteAnyPacket(CodeBuilder code, IReadOnlyList<PacketSchema> packets)
+    {
+        if (packets.Count == 0)
+        {
+            return;
+        }
+
+        _ = code.AppendLine("""
+            /** Any of the packets that have an opcode: the member of the union that belongs to the opcode holds it. */
+            typedef struct {
+                uint16_t opcode;
+                union {
+            """);
+        foreach (PacketSchema packet in packets)
+        {
+            _ = code.AppendLine($"        {packet.Name} {CNaming.Field(packet.Name)};");
+        }
+        _ = code.AppendLine($$"""
+                } value;
+            } AnyPacket;
+
+            /**
+             * Reads the packet that fills the buffer, whichever it is. Returns false when it is incomplete, malformed or shorter than
+             * the buffer. When the opcode is that of no packet here, only the opcode is set.
+             */
+            bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size);
+            /** Releases what the packet owns, if anything, and resets it. */
+            void any_packet_free(AnyPacket* any);
+
+            """);
+    }
+
     private static void WritePacket(CodeBuilder code, PacketSchema packet)
     {
         string name = packet.Name;
@@ -290,7 +324,7 @@ internal static class CHeaderTemplate
             size_t {{function}}_decode({{name}}* pkt, const uint8_t* buf, size_t buf_size);
             bool {{function}}_equals(const {{name}}* a, const {{name}}* b);
             """);
-        if (packet.Fields.Any(f => CTypeMapper.OwnsMemory(f.Type)))
+        if (CTypeMapper.OwnsMemory(packet))
         {
             _ = code.AppendLine($"void {function}_free({name}* pkt);");
         }

@@ -45,7 +45,27 @@ public sealed record PacketSchema
     public bool IsVariable => this.Fields.Any(f => f.Type.IsVariable);
 
     /// <summary>Whether the packet marks the last one of a stream, as <c>IPacketStreamable</c> does.</summary>
-    public bool EndsStream => this.Fields.Any(f => f is { Name: "IsEndOfStream", Type: WireType.Scalar { Kind: ScalarKind.Bool } });
+    public bool EndsStream => this.HasFlag("IsEndOfStream");
+
+    /// <summary>Whether the last packet of a stream tells that it holds no data, as <c>IPacketStreamTerminator</c> does.</summary>
+    public bool HasTerminator => this.EndsStream && this.HasFlag("IsTerminator");
+
+    /// <summary>Returns the packets that can be told by their opcode. A packet without one of its own has 0.</summary>
+    public static IReadOnlyList<PacketSchema> WithOpcode(IEnumerable<PacketSchema> packets) => [.. packets.Where(p => p.Opcode != 0)];
+
+    /// <summary>Returns the largest opcode that none of the packets has.</summary>
+    public static ushort FindFreeOpcode(IEnumerable<PacketSchema> packets)
+    {
+        HashSet<ushort> used = [.. packets.Select(p => p.Opcode)];
+        ushort free = ushort.MaxValue;
+        while (used.Contains(free))
+        {
+            free--;
+        }
+        return free;
+    }
+
+    private bool HasFlag(string name) => this.Fields.Any(f => f.Name == name && f.Type is WireType.Scalar { Kind: ScalarKind.Bool });
 
     /// <summary>
     /// Returns every type that occurs in <paramref name="packets"/> once, and those a type is made of before that type.

@@ -21,3 +21,15 @@ node_modules/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+## Python
+__pycache__/
+*.egg-info/
+.venv/
+.mypy_cache/
+.pytest_cache/
+*.so
+*.pyd
+# Put there by scripts/package-python.py
+clients/python/LICENSE
+clients/python/THIRD-PARTY-LICENSES.txt

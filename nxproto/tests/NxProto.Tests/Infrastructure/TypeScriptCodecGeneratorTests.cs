@@ -49,6 +49,16 @@ public sealed class TypeScriptCodecGeneratorTests
     }
 
     [Fact]
+    public void AnyPacket_HoldsThoseWithAnOpcode()
+    {
+        string module = Packets.Generate(_generator, "src/packets.ts", Packets.Create("Known", 1), Packets.Create("Free", 0));
+
+        Assert.Contains("export type AnyPacket =\n  | Known;", module, StringComparison.Ordinal);
+        Assert.Contains("    case Known.OPCODE: return Known.decode(data);\n    default: return undefined;", module, StringComparison.Ordinal);
+        Assert.DoesNotContain("AnyPacket", Packets.Generate(_generator, "src/packets.ts", Packets.Create("Free", 0)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void NullableFields_StartAsNull()
     {
         PacketSchema packet = Packets.Create("Probe", 1, ("Maybe", new WireType.Nullable(Packets.Int32)));

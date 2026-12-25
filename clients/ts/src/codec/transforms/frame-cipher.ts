@@ -4,6 +4,8 @@ import { POLY1305_TAG_SIZE, getAeadSuite } from '../security/aead/aead-suite.js'
 import { concatBytes } from '../security/bytes.js';
 import { ENVELOPE_HEADER_SIZE, ENVELOPE_VERSION, EnvelopeHeader } from '../security/envelope-header.js';
 
+const NOTHING = new Uint8Array(0);
+
 /**
  * Envelope encryption & decryption engine matching Nalix FrameCipher / AeadEngine.
  *
@@ -15,22 +17,29 @@ export class FrameCipher {
     key: Uint8Array,
     seq: number,
     algorithm: CipherSuiteType = CipherSuiteType.Chacha20Poly1305,
-    userAad: Uint8Array = new Uint8Array(0)
+    userAad: Uint8Array = NOTHING
   ): Uint8Array {
-    requireKey(key, 'Encryption');
-    const suite = getAeadSuite(algorithm);
+    return sealAfter(NOTHING, plaintext, key, seq, algorithm, userAad);
+  }
 
-    const nonce = crypto.getRandomValues(new Uint8Array(suite.nonceSize));
-    const header = new Uint8Array(ENVELOPE_HEADER_SIZE);
-    new EnvelopeHeader(ENVELOPE_VERSION, algorithm, 0, suite.nonceSize, seq).encode(header, 0);
-
-    return concatBytes(header, nonce, suite.seal(key, nonce, concatBytes(header, nonce, userAad), plaintext));
+  /**
+   * Encrypts the payload of a frame and returns the whole frame: `frameHeader` || envelope, with the frame header as
+   * userAad. As encrypt(), but without copying the payload once more to put the header in front.
+   */
+  public static encryptFrame(
+    frameHeader: Uint8Array,
+    payload: Uint8Array,
+    key: Uint8Array,
+    seq: number,
+    algorithm: CipherSuiteType = CipherSuiteType.Chacha20Poly1305
+  ): Uint8Array {
+    return sealAfter(frameHeader, payload, key, seq, algorithm, frameHeader);
   }
 
   public static decrypt(
     envelope: Uint8Array,
     key: Uint8Array,
-    userAad: Uint8Array = new Uint8Array(0)
+    userAad: Uint8Array = NOTHING
   ): { plaintext: Uint8Array; seq: number; algorithm: CipherSuiteType } {
     requireKey(key, 'Decryption');
 
@@ -59,6 +68,29 @@ export class FrameCipher {
       throw new NalixStatus(StatusCode.UNAUTHENTICATED, `AEAD authentication failed: ${err?.message ?? err}`);
     }
   }
+}
+
+/** Writes `lead` and the envelope behind it into one new buffer. */
+function sealAfter(
+  lead: Uint8Array,
+  plaintext: Uint8Array,
+  key: Uint8Array,
+  seq: number,
+  algorithm: CipherSuiteType,
+  userAad: Uint8Array
+): Uint8Array {
+  requireKey(key, 'Encryption');
+  const suite = getAeadSuite(algorithm);
+  const nonceStart = lead.length + ENVELOPE_HEADER_SIZE;
+  const textStart = nonceStart + suite.nonceSize;
+
+  const out = new Uint8Array(textStart + plaintext.length + POLY1305_TAG_SIZE);
+  out.set(lead);
+  new EnvelopeHeader(ENVELOPE_VERSION, algorithm, 0, suite.nonceSize, seq).encode(out, lead.length);
+  const nonce = crypto.getRandomValues(out.subarray(nonceStart, textStart));
+  const aad = concatBytes(out.subarray(lead.length, textStart), userAad);
+  suite.seal(key, nonce, aad, plaintext, out.subarray(textStart));
+  return out;
 }
 
 function requireKey(key: Uint8Array, use: string): void {

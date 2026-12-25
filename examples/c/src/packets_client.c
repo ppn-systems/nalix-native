@@ -69,7 +69,11 @@ nalix_status_t chat_message_read(ChatMessage* pkt, const nalix_packet_t* receive
     NxFrame frame;
     nalix_status_t status = nx_receive(received, CHAT_MESSAGE_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (chat_message_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (chat_message_decode(pkt, frame.data, frame.size) != frame.size) {
+        chat_message_free(pkt);
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -135,7 +139,11 @@ nalix_status_t history_item_read(HistoryItem* pkt, const nalix_packet_t* receive
     NxFrame frame;
     nalix_status_t status = nx_receive(received, HISTORY_ITEM_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (history_item_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (history_item_decode(pkt, frame.data, frame.size) != frame.size) {
+        history_item_free(pkt);
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -201,7 +209,10 @@ nalix_status_t history_query_read(HistoryQuery* pkt, const nalix_packet_t* recei
     NxFrame frame;
     nalix_status_t status = nx_receive(received, HISTORY_QUERY_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (history_query_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (history_query_decode(pkt, frame.data, frame.size) != frame.size) {
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -267,7 +278,10 @@ nalix_status_t login_reply_read(LoginReply* pkt, const nalix_packet_t* received)
     NxFrame frame;
     nalix_status_t status = nx_receive(received, LOGIN_REPLY_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (login_reply_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (login_reply_decode(pkt, frame.data, frame.size) != frame.size) {
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -333,7 +347,11 @@ nalix_status_t login_request_read(LoginRequest* pkt, const nalix_packet_t* recei
     NxFrame frame;
     nalix_status_t status = nx_receive(received, LOGIN_REQUEST_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (login_request_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (login_request_decode(pkt, frame.data, frame.size) != frame.size) {
+        login_request_free(pkt);
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -399,7 +417,10 @@ nalix_status_t sensor_reading_read(SensorReading* pkt, const nalix_packet_t* rec
     NxFrame frame;
     nalix_status_t status = nx_receive(received, SENSOR_READING_OPCODE, &frame);
     if (status != NALIX_OK) return status;
-    if (sensor_reading_decode(pkt, frame.data, frame.size) == 0) status = NALIX_DATA_LOSS;
+    if (sensor_reading_decode(pkt, frame.data, frame.size) != frame.size) {
+        memset(pkt, 0, sizeof(*pkt));
+        status = NALIX_DATA_LOSS;
+    }
     free(frame.data);
     return status;
 }
@@ -414,4 +435,26 @@ nalix_status_t sensor_reading_next(SensorReading* pkt, nalix_stream_t* stream)
     status = sensor_reading_read(pkt, &received);
     nalix_packet_free(&received);
     return status;
+}
+
+nalix_status_t chat_client_login(nalix_session_t* session, const LoginRequest* message, uint32_t timeout_ms, LoginReply* reply)
+{
+    if (!reply) return NALIX_INVALID_ARGUMENT;
+    nalix_packet_t received;
+    nalix_status_t status = login_request_request(session, message, timeout_ms, &received);
+    memset(reply, 0, sizeof(*reply)); // only now: it may be the message
+    if (status != NALIX_OK) return status;
+    status = login_reply_read(reply, &received);
+    nalix_packet_free(&received);
+    return status;
+}
+
+nalix_status_t chat_client_history(nalix_session_t* session, const HistoryQuery* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out)
+{
+    return history_query_stream(session, message, inactivity_timeout_ms, out);
+}
+
+nalix_status_t chat_client_post(nalix_session_t* session, const ChatMessage* message)
+{
+    return chat_message_send(session, message);
 }

@@ -7,7 +7,8 @@ using NxProto.Domain.Schemas;
 namespace NxProto.Infrastructure.Generators.TypeScript;
 
 /// <summary>
-/// Generates a TypeScript module without dependencies, for browsers and Node.js, and its tests.
+/// Generates a TypeScript module without dependencies, for browsers and Node.js, and its tests. Services get a second module
+/// that needs the client.
 /// </summary>
 public sealed class TypeScriptCodecGenerator : ICodecGenerator
 {
@@ -18,13 +19,17 @@ public sealed class TypeScriptCodecGenerator : ICodecGenerator
     public string Id => "ts";
 
     /// <inheritdoc/>
-    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
+    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         ArgumentNullException.ThrowIfNull(packets);
-        GeneratedNames.Check(packets, TypeScriptTypeMapper.Types, name => name, TypeScriptTypeMapper.Property, name => name);
+        ArgumentNullException.ThrowIfNull(services);
+        GeneratedNames.Check(
+            packets, TypeScriptTypeMapper.Types, name => name, TypeScriptTypeMapper.Property, name => name,
+            services, c => [TypeScriptTypeMapper.Property(c.Name)]);
         return
         [
             new GeneratedFile("src/packets.ts", TypeScriptModuleTemplate.Render(packets)),
+            .. services.Count > 0 ? [new GeneratedFile("src/packets_client.ts", TypeScriptClientTemplate.Render(services))] : Array.Empty<GeneratedFile>(),
             new GeneratedFile("tests/packets.test.ts", TypeScriptTestTemplate.Render(packets))
         ];
     }

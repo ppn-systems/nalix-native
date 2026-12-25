@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nalix::*;
 use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
@@ -90,9 +90,9 @@ mod tls {
 
     use super::*;
 
+    /// A server configuration for `localhost` and its self-signed certificate.
     #[allow(deprecated)] // the provider the SDK uses
-    /// Starts a host for `localhost` and returns its port and its self-signed certificate.
-    fn host() -> (u16, Vec<u8>) {
+    fn identity() -> (Arc<rustls::ServerConfig>, Vec<u8>) {
         let identity = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
         let certificate = identity.cert.der().to_vec();
         let key = rustls::pki_types::PrivateKeyDer::try_from(identity.key_pair.serialize_der()).unwrap();
@@ -102,7 +102,12 @@ mod tls {
             .with_no_client_auth()
             .with_single_cert(vec![identity.cert.der().clone()], key)
             .unwrap();
-        let config = Arc::new(config);
+        (Arc::new(config), certificate)
+    }
+
+    /// Starts a host for `localhost` and returns its port and its certificate.
+    fn host() -> (u16, Vec<u8>) {
+        let (config, certificate) = identity();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
@@ -118,11 +123,79 @@ mod tls {
         (port, certificate)
     }
 
+    /// Pushes PUSHES small packets before it reads anything, then counts what it receives.
+    const PUSHES: usize = 200;
+
+    #[test]
+    fn a_full_connection_survives_packets_from_the_server() {
+        let (config, certificate) = identity();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done, received) = channel();
+        thread::spawn(move || {
+            let stream =
+                rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), listener.accept().unwrap().0);
+            let mut socket = tungstenite::accept(stream).unwrap();
+            for _ in 0..PUSHES {
+                if socket.send(Message::Binary(Packet::new(0x0400, vec![7; 200]).encode())).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let mut count = 0;
+            while count < 40 && matches!(socket.read(), Ok(Message::Binary(_))) {
+                count += 1;
+            }
+            done.send(count).unwrap();
+        });
+
+        let mut options = options("localhost", port, vec![certificate]);
+        options.compression_threshold = None;
+        let session = Session::new(options).unwrap();
+        session.connect().unwrap();
+        let packet = Packet::new(ECHO, vec![1; 500_000]);
+        for _ in 0..40 {
+            loop {
+                match session.send(&packet) {
+                    Ok(_) => break,
+                    Err(e) if e.code == StatusCode::ResourceExhausted => thread::sleep(Duration::from_millis(2)),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+        assert_eq!(received.recv_timeout(WAIT * 4).unwrap(), 40);
+    }
+
+    #[test]
+    fn c_programs_can_trust_a_certificate() {
+        use nalix::ffi::*;
+        let (port, certificate) = host();
+        let url = std::ffi::CString::new(format!("wss://localhost:{port}/ws/")).unwrap();
+        unsafe {
+            let mut config = std::mem::MaybeUninit::uninit();
+            nalix_config_init_sized(config.as_mut_ptr(), size_of::<NalixConfig>(), url.as_ptr());
+            (*config.as_mut_ptr()).subprotocol = std::ptr::null();
+            let mut session = std::ptr::null_mut();
+            assert_eq!(nalix_session_create(config.as_ptr(), &mut session), 0);
+            assert_eq!(nalix_session_connect(session), StatusCode::Unavailable as i32);
+            let invalid = StatusCode::InvalidArgument as i32;
+            assert_eq!(nalix_session_add_root_certificate(session, [1, 2, 3].as_ptr(), 3), invalid);
+            assert_eq!(nalix_session_add_root_certificate(session, std::ptr::null(), 3), invalid);
+            assert_eq!(nalix_session_add_root_certificate(session, certificate.as_ptr(), certificate.len()), 0);
+            assert_eq!(nalix_session_connect(session), 0);
+            nalix_session_destroy(session);
+        }
+    }
+
     fn session(host: &str, port: u16, certificates: Vec<Vec<u8>>) -> Session {
+        Session::new(options(host, port, certificates)).unwrap()
+    }
+
+    fn options(host: &str, port: u16, certificates: Vec<Vec<u8>>) -> SessionOptions {
         let mut options = SessionOptions::new(format!("wss://{host}:{port}/ws/"));
         options.subprotocol = None;
         options.extra_root_certificates = certificates;
-        Session::new(options).unwrap()
+        options
     }
 
     #[test]
@@ -205,4 +278,51 @@ fn websocket_subprotocol_is_negotiated_or_done_without() {
     let (url, _requested) = websocket_host(Some("other"));
     let error = Session::new(SessionOptions::new(url)).unwrap().connect().unwrap_err();
     assert_eq!(error.details.reason, ProtocolReason::PROTOCOL_ERROR);
+}
+
+#[test]
+fn disconnecting_ends_a_connect_that_hangs() {
+    // Never answers the first upgrade.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut options = SessionOptions::new(format!("ws://{}/ws/", listener.local_addr().unwrap()));
+    options.subprotocol = None;
+    let (sender, accepted) = channel();
+    thread::spawn(move || {
+        sender.send(listener.accept().unwrap().0).unwrap();
+        serve(listener.accept().unwrap().0, |_| {});
+    });
+
+    let session = Session::new(options).unwrap();
+    let connecting = {
+        let session = session.clone();
+        thread::spawn(move || session.connect())
+    };
+    let _mute = accepted.recv_timeout(WAIT).unwrap();
+    let started = Instant::now();
+    session.disconnect();
+    session.connect().unwrap();
+    let error = connecting.join().unwrap().unwrap_err();
+    assert_eq!((error.code, error.details.reason), (StatusCode::Cancelled, ProtocolReason::CANCELLED));
+    assert!(started.elapsed() < WAIT, "the timeout is 30 seconds");
+    session.request::<Packet>(&Packet::new(ECHO, b"hello")).unwrap();
+}
+
+#[test]
+fn disconnecting_cancels_every_connect_that_waits() {
+    // Accepts connections and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut options = SessionOptions::new(format!("ws://{}/ws/", listener.local_addr().unwrap()));
+    options.connect_timeout = Duration::from_secs(3);
+    let session = Session::new(options).unwrap();
+    let connect = || {
+        let session = session.clone();
+        thread::spawn(move || session.connect().unwrap_err().code)
+    };
+    let first = connect();
+    let _mute = listener.accept().unwrap();
+    let second = connect(); // waits for the first
+    thread::sleep(Duration::from_millis(100));
+    session.disconnect();
+    assert_eq!([first, second].map(|t| t.join().unwrap()), [StatusCode::Cancelled; 2]);
+    assert_eq!(session.connectivity(), ConnectivityState::Shutdown);
 }

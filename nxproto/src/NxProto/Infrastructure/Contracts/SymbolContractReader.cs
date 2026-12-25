@@ -40,7 +40,8 @@ internal static class SymbolContractReader
     /// <summary>Describes a type as contracts mention it.</summary>
     public static ContractType Describe(ITypeSymbol type) => Describe(type, []);
 
-    private static bool IsPacket(INamedTypeSymbol type) => type is { IsAbstract: false, IsGenericType: false, TypeKind: not TypeKind.Interface }
+    /// <summary>Whether a type is a packet that code can be generated for.</summary>
+    public static bool IsPacket(INamedTypeSymbol type) => type is { IsAbstract: false, IsGenericType: false, TypeKind: not TypeKind.Interface }
         && NalixAttributes.Find(type, NalixAttributes.Packet) is not null;
 
     /// <param name="type">The type to describe.</param>
@@ -126,8 +127,11 @@ internal static class SymbolContractReader
         return members;
     }
 
-    // Source keeps the order of declaration. So do the tokens of an assembly, but only among fields and among properties.
-    private static IEnumerable<ISymbol> InOrder(ITypeSymbol type)
+    /// <summary>
+    /// Returns the members of a type as they were declared. The tokens of an assembly tell the order, too, but only among
+    /// members of the same kind.
+    /// </summary>
+    public static IEnumerable<ISymbol> InOrder(ITypeSymbol type)
         => type.DeclaringSyntaxReferences.IsEmpty ? type.GetMembers().OrderBy(m => m.MetadataToken) : type.GetMembers();
 
     private static DeclaredMember Declare(ISymbol member, ImmutableStack<ITypeSymbol> outer)

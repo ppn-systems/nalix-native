@@ -8,20 +8,28 @@ use super::*;
 fn count_packet_round_trip() {
     let pkt = CountPacket {
         header: PacketHeader { opcode: CountPacket::OPCODE, sequence_id: 0x1234, ..Default::default() },
-        value: i32::MAX - 2,
+        value: i16::MAX - 2,
+        is_terminator: true,
+        reserved: u8::MAX - 4,
         is_end_of_stream: true,
     };
 
-    let mut buf = vec![0u8; CountPacket::MIN_SIZE];
+    let mut buf = vec![0u8; CountPacket::MIN_SIZE + 1];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, CountPacket::MIN_SIZE);
     assert_eq!(CountPacket::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(CountPacket::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(CountPacket::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), CountPacket::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -31,14 +39,27 @@ fn echo_packet_round_trip() {
         data: [b'h', 0xC3, 0xA9].to_vec(),
     };
 
-    let mut buf = vec![0u8; EchoPacket::MIN_SIZE + 65536];
+    let mut buf = vec![0u8; EchoPacket::MIN_SIZE + 65537];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= EchoPacket::MIN_SIZE);
     assert_eq!(EchoPacket::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(EchoPacket::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(EchoPacket::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), EchoPacket::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
+}
+
+#[test]
+fn a_packet_with_an_unknown_opcode_is_none() {
+    let header = PacketHeader { opcode: 0xFFFF, ..Default::default() };
+    assert_eq!(AnyPacket::decode(&header.to_bytes()), Ok(None));
+    assert_eq!(AnyPacket::decode(&header.to_bytes()[1..]), Err(PacketError::BufferTooSmall));
 }

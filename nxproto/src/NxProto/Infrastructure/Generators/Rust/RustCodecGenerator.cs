@@ -18,14 +18,16 @@ public sealed class RustCodecGenerator : ICodecGenerator
     public string Id => "rust";
 
     /// <inheritdoc/>
-    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets)
+    public IReadOnlyList<GeneratedFile> Generate(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         ArgumentNullException.ThrowIfNull(packets);
-        GeneratedNames.Check(packets, RustNaming.Types, name => name, RustNaming.Field, RustNaming.Constant);
+        ArgumentNullException.ThrowIfNull(services);
+        GeneratedNames.Check(
+            packets, RustNaming.Types, name => name, RustNaming.Field, RustNaming.Constant, services, RustClientTemplate.MethodNames);
         return
         [
             new GeneratedFile("src/packets.rs", RustModuleTemplate.Render(packets)),
-            new GeneratedFile("src/packets_client.rs", RustClientTemplate.Render(packets)),
+            new GeneratedFile("src/packets_client.rs", RustClientTemplate.Render(packets, services)),
             new GeneratedFile("src/packets_tests.rs", RustTestTemplate.Render(packets))
         ];
     }

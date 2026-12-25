@@ -16,19 +16,18 @@ public sealed class CommandLineParserTests
     [Fact]
     public void Parse_ReadsContractsTargetsAndOptions()
     {
-        CommandLineOptions options = _parser.Parse(["--rust", "gen/rust", "Chat.csproj", "-v", "--c", "gen/c"]);
+        CommandLineOptions options = _parser.Parse(["--rust", "gen/rust", "Chat.csproj", "-v", "--c", "gen/c", "--check", "Shared.dll"]);
 
-        Assert.Equal("Chat.csproj", options.ContractsPath);
+        Assert.Equal(["Chat.csproj", "Shared.dll"], options.Contracts);
         Assert.Equal([new CodecTarget("rust", "gen/rust"), new CodecTarget("c", "gen/c")], options.Targets);
-        Assert.True(options.Verbose);
-        Assert.False(_parser.Parse(["Chat.dll", "--c", "."]).Verbose);
+        Assert.True(options is { Verbose: true, Check: true });
+        Assert.True(_parser.Parse(["Chat.dll", "--c", "."]) is { Verbose: false, Check: false });
     }
 
     [Theory]
     [InlineData("with the contracts is missing", "--c", "out")]
     [InlineData("at least one target: --c, --rust", "Chat.csproj")]
     [InlineData("Unknown option '--go'", "Chat.csproj", "--go", "out")]
-    [InlineData("Unexpected argument 'B.dll'", "A.dll", "B.dll", "--c", "out")]
     [InlineData("'--c' needs a directory", "Chat.csproj", "--c")]
     [InlineData("'--c' needs a directory", "Chat.csproj", "--c", "--rust", "out")]
     public void Parse_ExplainsWhatIsWrong(string expected, params string[] args)

@@ -60,6 +60,30 @@ public sealed class ProgramTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_directory));
     }
 
+    [Fact]
+    public async Task Run_ChecksInsteadOfWriting()
+    {
+        string[] args = [typeof(AllTypes).Assembly.Location, "--ts", Path.Combine(_directory, "a b")];
+        string module = Path.Combine(_directory, "a b", "src/packets.ts");
+
+        (int code, _, string errors) = await RunAsync([.. args, "--check"]);
+        Assert.Equal(1, code);
+        Assert.Contains($"  {module} (missing){Environment.NewLine}", errors, StringComparison.Ordinal);
+        Assert.Contains($"nxproto {args[0]} --ts \"{args[2]}\"{Environment.NewLine}", errors, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
+
+        _ = await RunAsync(args);
+        (code, string output, errors) = await RunAsync([.. args, "--check"]);
+        Assert.Equal((0, ""), (code, errors));
+        Assert.Contains("up to date", output, StringComparison.Ordinal);
+
+        await File.AppendAllTextAsync(module, "// changed");
+        (code, _, errors) = await RunAsync([.. args, "--check"]);
+        Assert.Equal(1, code);
+        Assert.Contains($"  {module}{Environment.NewLine}", errors, StringComparison.Ordinal);
+        Assert.EndsWith("// changed", await File.ReadAllTextAsync(module), StringComparison.Ordinal);
+    }
+
     private static async Task<(int Code, string Output, string Errors)> RunAsync(params string[] args)
     {
         using StringWriter output = new();

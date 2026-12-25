@@ -29,6 +29,19 @@ internal static class RustTestTemplate
         {
             WritePacketTest(code, packet);
         }
+        IReadOnlyList<PacketSchema> known = PacketSchema.WithOpcode(packets);
+        if (known.Count > 0)
+        {
+            _ = code.AppendLine($$"""
+                #[test]
+                fn a_packet_with_an_unknown_opcode_is_none() {
+                    let header = PacketHeader { opcode: 0x{{PacketSchema.FindFreeOpcode(known):X4}}, ..Default::default() };
+                    assert_eq!(AnyPacket::decode(&header.to_bytes()), Ok(None));
+                    assert_eq!(AnyPacket::decode(&header.to_bytes()[1..]), Err(PacketError::BufferTooSmall));
+                }
+
+                """);
+        }
         return code.ToString();
     }
 
@@ -50,19 +63,29 @@ internal static class RustTestTemplate
         _ = code.AppendLine($$"""
                 };
 
-                let mut buf = vec![0u8; {{name}}::MIN_SIZE{{(room > 0 ? $" + {room}" : "")}}];
+                let mut buf = vec![0u8; {{name}}::MIN_SIZE + {{room + 1}}];
                 let written = pkt.encode(&mut buf).expect("encode failed");
                 {{(room > 0 ? $"assert!(written >= {name}::MIN_SIZE);" : $"assert_eq!(written, {name}::MIN_SIZE);")}}
                 assert_eq!({{name}}::decode(&buf[..written]).as_ref(), Ok(&pkt));
+                assert_eq!({{name}}::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
                 let mut scratch = vec![0u8; written];
                 for size in 0..written {
                     assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
                     assert_eq!({{name}}::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
                 }
-            }
-
             """);
+        if (packet.Opcode != 0)
+        {
+            _ = code.AppendLine($$"""
+
+                    let any = AnyPacket::from(pkt);
+                    assert_eq!(any.opcode(), {{name}}::OPCODE);
+                    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+                    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
+                """);
+        }
+        _ = code.AppendLine("}").AppendLine();
     }
 
     private static string Sample(WireType type, string packet, int seed) => type switch

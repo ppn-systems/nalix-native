@@ -9,6 +9,26 @@
 typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
 typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
+static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
+{
+    if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
+    if (w->buf) {
+        uint8_t* bytes = w->buf + w->used;
+        for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
+    }
+    w->used += size;
+}
+
+static uint64_t nx_get_le(NxReader* r, size_t size)
+{
+    if (!r->ok || size > r->size - r->used) { r->ok = false; return 0; }
+    const uint8_t* bytes = r->buf + r->used;
+    uint64_t value = 0;
+    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
+    r->used += size;
+    return value;
+}
+
 static void nx_put(NxWriter* w, const void* data, size_t size)
 {
     if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
@@ -21,22 +41,6 @@ static void nx_get(NxReader* r, void* data, size_t size)
     if (!r->ok || size > r->size - r->used) { r->ok = false; memset(data, 0, size); return; }
     memcpy(data, r->buf + r->used, size);
     r->used += size;
-}
-
-static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
-{
-    uint8_t bytes[8];
-    for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
-    nx_put(w, bytes, size);
-}
-
-static uint64_t nx_get_le(NxReader* r, size_t size)
-{
-    uint8_t bytes[8];
-    uint64_t value = 0;
-    nx_get(r, bytes, size);
-    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
-    return value;
 }
 
 // Marker in front of a nullable value.
@@ -739,4 +743,58 @@ bool sensor_reading_equals(const SensorReading* a, const SensorReading* b)
     if (!nx_equal_float(a->temperature, b->temperature)) return false;
     if (!nx_equal_uint16(a->battery_millivolts, b->battery_millivolts)) return false;
     return true;
+}
+
+bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size)
+{
+    if (!any) return false;
+    memset(any, 0, sizeof(*any));
+    PacketHeader header;
+    if (packet_header_decode(&header, buf, buf_size) == 0) return false;
+    any->opcode = header.opcode;
+    size_t size;
+    switch (header.opcode) {
+    case CHAT_MESSAGE_OPCODE:
+        size = chat_message_decode(&any->value.chat_message, buf, buf_size);
+        break;
+    case HISTORY_ITEM_OPCODE:
+        size = history_item_decode(&any->value.history_item, buf, buf_size);
+        break;
+    case HISTORY_QUERY_OPCODE:
+        size = history_query_decode(&any->value.history_query, buf, buf_size);
+        break;
+    case LOGIN_REPLY_OPCODE:
+        size = login_reply_decode(&any->value.login_reply, buf, buf_size);
+        break;
+    case LOGIN_REQUEST_OPCODE:
+        size = login_request_decode(&any->value.login_request, buf, buf_size);
+        break;
+    case SENSOR_READING_OPCODE:
+        size = sensor_reading_decode(&any->value.sensor_reading, buf, buf_size);
+        break;
+    default:
+        return true;
+    }
+    if (size == buf_size) return true;
+    any_packet_free(any);
+    return false;
+}
+
+void any_packet_free(AnyPacket* any)
+{
+    if (!any) return;
+    switch (any->opcode) {
+    case CHAT_MESSAGE_OPCODE:
+        chat_message_free(&any->value.chat_message);
+        break;
+    case HISTORY_ITEM_OPCODE:
+        history_item_free(&any->value.history_item);
+        break;
+    case LOGIN_REQUEST_OPCODE:
+        login_request_free(&any->value.login_request);
+        break;
+    default:
+        break;
+    }
+    memset(any, 0, sizeof(*any));
 }

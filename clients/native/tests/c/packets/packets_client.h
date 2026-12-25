@@ -15,7 +15,7 @@ extern "C" {
 // *_request  Sends the packet and waits for the reply: read it with *_read, then call nalix_packet_free.
 // *_stream   Sends the packet, which many packets answer: read them with *_next, then call nalix_stream_close.
 // *_read     Reads a received packet. NALIX_INVALID_ARGUMENT when it is another one, NALIX_DATA_LOSS when it is
-//            malformed.
+//            malformed or longer than the packet.
 // *_next     Waits for the next packet of a stream and reads it.
 //
 // A packet that was read is released with its *_free, where there is one; after a failure it owns nothing.
@@ -32,6 +32,18 @@ nalix_status_t echo_packet_request(nalix_session_t* session, const EchoPacket* p
 nalix_status_t echo_packet_stream(nalix_session_t* session, const EchoPacket* pkt, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
 nalix_status_t echo_packet_read(EchoPacket* pkt, const nalix_packet_t* received);
 nalix_status_t echo_packet_next(EchoPacket* pkt, nalix_stream_t* stream);
+
+// The calls of the services. A reply is read already, and empty after a failure. Read a stream with the *_next of its
+// packets and close it.
+
+/** What the handlers of this host answer. */
+
+/** Returns the same bytes. */
+nalix_status_t interop_client_echo(nalix_session_t* session, const EchoPacket* message, uint32_t timeout_ms, EchoPacket* reply);
+/** Counts from 0 up to the number asked for. */
+nalix_status_t interop_client_count(nalix_session_t* session, const CountPacket* message, uint32_t inactivity_timeout_ms, nalix_stream_t** out);
+/** Sends bytes and waits for nothing. They come back all the same. */
+nalix_status_t interop_client_post(nalix_session_t* session, const EchoPacket* message);
 
 #ifdef __cplusplus
 }

@@ -10,11 +10,17 @@ export interface ChannelConfigOptions {
   path?: string;
   useTls?: boolean;
   subprotocol?: string;
+  /** How long opening the connection and the handshake may each take. Default 10000; 0 sets no limit. */
   connectTimeoutMs?: number;
+  /** How long an attempt of a request waits for its reply. Default 5000; 0 sets no limit. */
   requestTimeoutMs?: number;
+  /** Largest frame that is sent or accepted, in bytes. Default 1048576 (1 MiB), as in the host. */
   maxMessageSize?: number;
+  /** Reopen a connection that was lost. Default false. */
   autoReconnect?: boolean;
+  /** Wait before the first reconnect attempt; doubles for each further one, with +/-20% jitter. Default 500. */
   reconnectIntervalMs?: number;
+  /** Reconnect attempts in a row before giving up, which `onError` reports. Default 0: no limit. */
   maxReconnectAttempts?: number;
   heartbeatIntervalMs?: number;
   compressionEnabled?: boolean;
@@ -47,11 +53,11 @@ export interface ChannelConfigOptions {
 const DEFAULTS = {
   connectTimeoutMs: 10000,
   requestTimeoutMs: 5000,
-  maxMessageSize: 65536,
+  maxMessageSize: 1024 * 1024,
   autoReconnect: false,
-  reconnectIntervalMs: 2000,
+  reconnectIntervalMs: 500,
   maxReconnectDelayMs: 30000,
-  maxReconnectAttempts: 5,
+  maxReconnectAttempts: 0,
   heartbeatIntervalMs: 0,
   heartbeatTimeoutMs: 5000,
   heartbeatMissThreshold: 3,

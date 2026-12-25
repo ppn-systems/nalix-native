@@ -13,39 +13,64 @@ export interface PacketRoute {
 
 /** Hands packets that answer no single-reply request to streams, channels and waitFor(). */
 export class PacketRoutes {
-  private readonly _routes: Set<PacketRoute> = new Set();
+  // Streams by the sequence ID of their request, so that a packet is not offered to those of other requests.
+  private readonly _streams: Map<number, PacketRoute[]> = new Map();
+  private readonly _listeners: Set<PacketRoute> = new Set();
 
   /** Registers a route and returns how to remove it. */
   public add(route: PacketRoute): () => void {
-    this._routes.add(route);
-    return () => void this._routes.delete(route);
+    if (!route.request) {
+      this._listeners.add(route);
+      return () => void this._listeners.delete(route);
+    }
+    const { sequenceId } = route.request;
+    // Replaced instead of changed: a route may go while a packet is being delivered.
+    this._streams.set(sequenceId, [...(this._streams.get(sequenceId) ?? []), route]);
+    return () => this.removeStream(sequenceId, route);
   }
 
   /** Delivers a packet. Returns true when a stream took it, so that nobody else should see it. */
   public deliver(packet: Packet): boolean {
-    const routes = [...this._routes];
-    if (routes.some((r) => r.request?.sequenceId === packet.sequenceId && r.accept(packet))) {
+    if (this._streams.get(packet.sequenceId)?.some((r) => r.accept(packet))) {
       return true;
     }
-    routes.filter((r) => !r.request).forEach((r) => r.accept(packet));
+    if (this._listeners.size > 0) {
+      [...this._listeners].forEach((r) => r.accept(packet));
+    }
     return false;
   }
 
   /** Ends the stream that answers this request. `opcode` 0 or left out: the sequence ID decides alone. */
   public fail(sequenceId: number, reason: NalixStatus, opcode: number = 0): boolean {
-    for (const route of this._routes) {
-      if (sequenceId !== 0 && route.request?.sequenceId === sequenceId && (opcode === 0 || route.request.opcode === opcode)) {
-        this._routes.delete(route);
-        route.end(reason);
-        return true;
-      }
+    const route = this._streams.get(sequenceId)?.find((r) => opcode === 0 || r.request!.opcode === opcode);
+    if (sequenceId === 0 || !route) {
+      return false;
     }
-    return false;
+    this.removeStream(sequenceId, route);
+    route.end(reason);
+    return true;
   }
 
   public failAll(reason: NalixStatus): void {
-    const routes = [...this._routes];
-    this._routes.clear();
-    routes.forEach((r) => r.end(reason));
+    const listeners = [...this._listeners];
+    this._listeners.clear();
+    this.failRequests(reason);
+    listeners.forEach((r) => r.end(reason));
+  }
+
+  /** Ends the streams. Channels and waitFor() go on. */
+  public failRequests(reason: NalixStatus): void {
+    const streams = [...this._streams.values()].flat();
+    this._streams.clear();
+    streams.forEach((r) => r.end(reason));
+  }
+
+  private removeStream(sequenceId: number, route: PacketRoute): void {
+    const left = this._streams.get(sequenceId)?.filter((r) => r !== route) ?? [];
+    if (left.length > 0) {
+      this._streams.set(sequenceId, left);
+    } else {
+      this._streams.delete(sequenceId);
+    }
   }
 }

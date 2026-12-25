@@ -15,7 +15,7 @@ npm install @ppnsys/nalix-sdk
 - **Plain**: ES modules on the `WebSocket` of the platform, no polyfills. The only dependencies are the `@noble`
   cryptography packages.
 
-Version 0.3 targets Nalix 14.4.5.
+Version 0.4 targets Nalix 14.4.5.
 
 [Guide](https://github.com/ppn-systems/nalix-native/blob/main/docs/guides/typescript.md) ·
 [Compatibility](https://github.com/ppn-systems/nalix-native/blob/main/docs/compatibility.md) ·

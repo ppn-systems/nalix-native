@@ -13,16 +13,22 @@ fn chat_message_round_trip() {
         sent_at: DateTime::from_ticks(638000000000000004),
     };
 
-    let mut buf = vec![0u8; ChatMessage::MIN_SIZE + 65536];
+    let mut buf = vec![0u8; ChatMessage::MIN_SIZE + 65537];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= ChatMessage::MIN_SIZE);
     assert_eq!(ChatMessage::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(ChatMessage::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(ChatMessage::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), ChatMessage::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -36,16 +42,22 @@ fn history_item_round_trip() {
         is_end_of_stream: true,
     };
 
-    let mut buf = vec![0u8; HistoryItem::MIN_SIZE + 65536];
+    let mut buf = vec![0u8; HistoryItem::MIN_SIZE + 65537];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= HistoryItem::MIN_SIZE);
     assert_eq!(HistoryItem::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(HistoryItem::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(HistoryItem::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), HistoryItem::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -56,16 +68,22 @@ fn history_query_round_trip() {
         before: Some(DateTime::from_ticks(638000000000000003)),
     };
 
-    let mut buf = vec![0u8; HistoryQuery::MIN_SIZE + 65536];
+    let mut buf = vec![0u8; HistoryQuery::MIN_SIZE + 65537];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= HistoryQuery::MIN_SIZE);
     assert_eq!(HistoryQuery::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(HistoryQuery::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(HistoryQuery::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), HistoryQuery::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -76,16 +94,22 @@ fn login_reply_round_trip() {
         user_id: Guid::from_bytes([0x03; 16]),
     };
 
-    let mut buf = vec![0u8; LoginReply::MIN_SIZE];
+    let mut buf = vec![0u8; LoginReply::MIN_SIZE + 1];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, LoginReply::MIN_SIZE);
     assert_eq!(LoginReply::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(LoginReply::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(LoginReply::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), LoginReply::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -96,16 +120,22 @@ fn login_request_round_trip() {
         password: ['h', '\u{e9}'].iter().collect(),
     };
 
-    let mut buf = vec![0u8; LoginRequest::MIN_SIZE + 65536];
+    let mut buf = vec![0u8; LoginRequest::MIN_SIZE + 65537];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert!(written >= LoginRequest::MIN_SIZE);
     assert_eq!(LoginRequest::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(LoginRequest::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(LoginRequest::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), LoginRequest::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
 }
 
 #[test]
@@ -117,14 +147,27 @@ fn sensor_reading_round_trip() {
         battery_millivolts: u16::MAX - 4,
     };
 
-    let mut buf = vec![0u8; SensorReading::MIN_SIZE];
+    let mut buf = vec![0u8; SensorReading::MIN_SIZE + 1];
     let written = pkt.encode(&mut buf).expect("encode failed");
     assert_eq!(written, SensorReading::MIN_SIZE);
     assert_eq!(SensorReading::decode(&buf[..written]).as_ref(), Ok(&pkt));
+    assert_eq!(SensorReading::decode(&buf[..written + 1]), Err(PacketError::Malformed));
 
     let mut scratch = vec![0u8; written];
     for size in 0..written {
         assert_eq!(pkt.encode(&mut scratch[..size]), Err(PacketError::BufferTooSmall));
         assert_eq!(SensorReading::decode(&buf[..size]), Err(PacketError::BufferTooSmall));
     }
+
+    let any = AnyPacket::from(pkt);
+    assert_eq!(any.opcode(), SensorReading::OPCODE);
+    assert_eq!(AnyPacket::decode(&buf[..written]), Ok(Some(any)));
+    assert_eq!(AnyPacket::decode(&buf[..written - 1]), Err(PacketError::BufferTooSmall));
+}
+
+#[test]
+fn a_packet_with_an_unknown_opcode_is_none() {
+    let header = PacketHeader { opcode: 0xFFFF, ..Default::default() };
+    assert_eq!(AnyPacket::decode(&header.to_bytes()), Ok(None));
+    assert_eq!(AnyPacket::decode(&header.to_bytes()[1..]), Err(PacketError::BufferTooSmall));
 }

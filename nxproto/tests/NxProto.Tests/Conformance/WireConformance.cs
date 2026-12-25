@@ -15,8 +15,9 @@ namespace NxProto.Tests.Conformance;
 
 /// <summary>
 /// Compares generated code with Nalix itself, on every packet of the test contracts with random content. A program in each
-/// language decodes what Nalix wrote, prints every value and encodes it again; both have to match. It then reads damaged
-/// packets, where nothing may break and nothing may be refused that Nalix could have written.
+/// language decodes what Nalix wrote, prints every value and encodes it again; both have to match. It then reads packets
+/// with a byte too many, about which it has to agree with Nalix, and damaged ones, where nothing may break and nothing may
+/// be refused that Nalix could have written.
 /// Needs gcc, rustc and Node.js 22.18 or later.
 /// </summary>
 [SuppressMessage("Security", "CA5394", Justification = "Test data has to be repeatable, not secret.")]
@@ -53,7 +54,7 @@ public abstract class WireConformance : IDisposable
         _ = await Program.RunAsync([project, "--" + language, _directory], TextWriter.Null, errors).ConfigureAwait(false);
         Assert.Equal("", errors.ToString());
 
-        IReadOnlyList<PacketContract> contracts = await new ProjectContractReader().ReadAsync(project).ConfigureAwait(false);
+        IReadOnlyList<PacketContract> contracts = (await new ProjectContractReader().ReadAsync(project).ConfigureAwait(false)).Packets;
         return [.. PacketSchemaFactory.Create(contracts)
             .Select(schema => new PacketType(typeof(AllTypes).Assembly.GetType($"NxProto.Tests.Contracts.{schema.Name}", throwOnError: true)!, schema))];
     }
@@ -86,13 +87,19 @@ public abstract class WireConformance : IDisposable
                     string written = output.Dequeue();
                     if (hasNull)
                     {
-                        Assert.Equal(Convert.ToHexString(data), written);
+                        AssertSameBytes(data, Convert.FromHexString(written), bytes => type.TryDeserialize(bytes, out object? read)
+                            && withoutNull.Of(read, type.Schema.Fields) == expectedByNalix);
                     }
 
                     // Nalix finds the same values in what the generated code wrote. It reads some collections that are null as empty.
                     Assert.True(type.TryDeserialize(Convert.FromHexString(written), out object? again), $"Nalix refuses {written}");
                     Assert.Equal(expectedByNalix, withoutNull.Of(again, type.Schema.Fields));
                 });
+
+                byte[] longer = [.. data, 0];
+                string verdict = type.TryDeserialize(longer, out _) ? "ok" : "bad";
+                input.Add($"t {type.Schema.Name} {Convert.ToHexString(longer)}");
+                checks.Add(output => Assert.Equal(verdict, output.Dequeue()));
 
                 for (int j = 0; j < DamagedPerPacket; j++)
                 {
@@ -112,6 +119,24 @@ public abstract class WireConformance : IDisposable
         }
     }
 
+    /// <summary>
+    /// Compares what Nalix and the generated code wrote. Nalix copies some structs from memory together with the gaps between
+    /// their fields, which can hold anything. Only there, where a byte alone changes nothing for Nalix, may they differ.
+    /// </summary>
+    private static void AssertSameBytes(byte[] expected, byte[] written, Predicate<byte[]> isSameValue)
+    {
+        Assert.Equal(expected.Length, written.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (expected[i] != written[i])
+            {
+                byte[] changed = [.. expected];
+                changed[i] = written[i];
+                Assert.True(written[i] == 0 && isSameValue(changed), $"Byte {i} differs: {Convert.ToHexString(expected)} {Convert.ToHexString(written)}");
+            }
+        }
+    }
+
     private static byte[] Damage(byte[] data, Random random)
     {
         byte[] damaged = [.. data];
@@ -124,6 +149,16 @@ public abstract class WireConformance : IDisposable
             _ => (byte)(damaged[position] + 1)
         };
         return damaged;
+    }
+
+    /// <summary>Checks the types of generated Python code where mypy is installed.</summary>
+    private protected async Task CheckPythonTypesAsync(params string[] files)
+    {
+        string[] folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
+        if (Array.Exists(folders, folder => File.Exists(Path.Combine(folder, "mypy"))))
+        {
+            _ = await RunAsync("mypy", ["--strict", "--python-version", "3.10", .. files]).ConfigureAwait(false);
+        }
     }
 
     private protected async Task<string> RunAsync(string program, IReadOnlyList<string> arguments, string input = "")

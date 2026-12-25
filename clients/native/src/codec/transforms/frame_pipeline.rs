@@ -1,5 +1,5 @@
 use super::frame_compression;
-use crate::abstractions::networking::packets::{flags, Packet, HEADER_SIZE};
+use crate::abstractions::networking::packets::{flags, Packet, PacketHeader, HEADER_SIZE};
 use crate::abstractions::security::CipherSuiteType;
 use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::codec::security::envelope;
@@ -28,36 +28,37 @@ pub fn encode(
             payload = std::borrow::Cow::Owned(compressed);
         }
     }
-    if let Some(e) = encryption {
-        header.flags |= flags::ENCRYPTED;
-        payload = std::borrow::Cow::Owned(envelope::seal(e.key, e.suite, e.sequence, &header.encode(), &payload)?);
-    }
-
-    let mut bytes = Vec::with_capacity(HEADER_SIZE + payload.len());
-    bytes.extend_from_slice(&header.encode());
-    bytes.extend_from_slice(&payload);
+    let Some(e) = encryption else {
+        return Ok([&header.encode()[..], &payload].concat());
+    };
+    header.flags |= flags::ENCRYPTED;
+    let header = header.encode();
+    let mut bytes = Vec::with_capacity(HEADER_SIZE + envelope::sealed_size(payload.len()));
+    bytes.extend_from_slice(&header);
+    envelope::seal_into(&mut bytes, e.key, e.suite, e.sequence, &header, &payload)?;
     Ok(bytes)
 }
 
 /// Reverses [`encode`]. Also returns the envelope sequence number of an encrypted frame.
 pub fn decode(bytes: &[u8], key: Option<&[u8; 32]>) -> Result<(Packet, Option<u32>)> {
-    let mut packet = Packet::decode(bytes)?;
+    let mut header = PacketHeader::decode(bytes)?;
+    let mut payload = std::borrow::Cow::Borrowed(&bytes[HEADER_SIZE..]);
     let mut sequence = None;
 
-    if packet.header.flags & flags::ENCRYPTED != 0 {
+    if header.flags & flags::ENCRYPTED != 0 {
         let key = key.ok_or_else(|| {
             NalixError::new(StatusCode::FailedPrecondition, "Received an encrypted frame without a session key")
         })?;
-        let opened = envelope::open(key, &packet.header.encode(), &packet.payload)?;
-        packet.payload = opened.plaintext;
-        packet.header.flags &= !flags::ENCRYPTED;
+        let opened = envelope::open(key, &header.encode(), &payload)?;
+        payload = opened.plaintext.into();
+        header.flags &= !flags::ENCRYPTED;
         sequence = Some(opened.sequence);
     }
-    if packet.header.flags & flags::COMPRESSED != 0 {
-        packet.payload = frame_compression::decompress(&packet.payload)?;
-        packet.header.flags &= !flags::COMPRESSED;
+    if header.flags & flags::COMPRESSED != 0 {
+        payload = frame_compression::decompress(&payload)?.into();
+        header.flags &= !flags::COMPRESSED;
     }
-    Ok((packet, sequence))
+    Ok((Packet { header, payload: payload.into_owned() }, sequence))
 }
 
 #[cfg(test)]

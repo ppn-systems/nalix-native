@@ -9,6 +9,26 @@
 typedef struct { uint8_t* buf; size_t size; size_t used; bool ok; } NxWriter;
 typedef struct { const uint8_t* buf; size_t size; size_t used; bool ok; } NxReader;
 
+static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
+{
+    if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
+    if (w->buf) {
+        uint8_t* bytes = w->buf + w->used;
+        for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
+    }
+    w->used += size;
+}
+
+static uint64_t nx_get_le(NxReader* r, size_t size)
+{
+    if (!r->ok || size > r->size - r->used) { r->ok = false; return 0; }
+    const uint8_t* bytes = r->buf + r->used;
+    uint64_t value = 0;
+    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
+    r->used += size;
+    return value;
+}
+
 static void nx_put(NxWriter* w, const void* data, size_t size)
 {
     if (!w->ok || size > w->size - w->used) { w->ok = false; return; }
@@ -21,22 +41,6 @@ static void nx_get(NxReader* r, void* data, size_t size)
     if (!r->ok || size > r->size - r->used) { r->ok = false; memset(data, 0, size); return; }
     memcpy(data, r->buf + r->used, size);
     r->used += size;
-}
-
-static void nx_put_le(NxWriter* w, uint64_t value, size_t size)
-{
-    uint8_t bytes[8];
-    for (size_t i = 0; i < size; i++) bytes[i] = (uint8_t)(value >> (8 * i));
-    nx_put(w, bytes, size);
-}
-
-static uint64_t nx_get_le(NxReader* r, size_t size)
-{
-    uint8_t bytes[8];
-    uint64_t value = 0;
-    nx_get(r, bytes, size);
-    for (size_t i = 0; i < size; i++) value |= (uint64_t)bytes[i] << (8 * i);
-    return value;
 }
 
 static void nx_put_length(NxWriter* w, int32_t length, const void* data)
@@ -91,19 +95,19 @@ static bool nx_equal_header(PacketHeader a, PacketHeader b)
     return a.opcode == b.opcode && a.flags == b.flags && a.priority == b.priority && a.sequence_id == b.sequence_id;
 }
 
-static void nx_write_int32(NxWriter* w, int32_t value)
+static void nx_write_int16(NxWriter* w, int16_t value)
 {
-    nx_put_le(w, (uint64_t)value, 4);
+    nx_put_le(w, (uint64_t)value, 2);
 }
 
-static int32_t nx_read_int32(NxReader* r)
+static int16_t nx_read_int16(NxReader* r)
 {
-    int32_t value;
-    value = (int32_t)nx_get_le(r, 4);
+    int16_t value;
+    value = (int16_t)nx_get_le(r, 2);
     return value;
 }
 
-static bool nx_equal_int32(int32_t a, int32_t b)
+static bool nx_equal_int16(int16_t a, int16_t b)
 {
     return a == b;
 }
@@ -123,6 +127,23 @@ static uint8_t nx_read_bool(NxReader* r)
 static bool nx_equal_bool(uint8_t a, uint8_t b)
 {
     return !a == !b;
+}
+
+static void nx_write_uint8(NxWriter* w, uint8_t value)
+{
+    nx_put_le(w, (uint64_t)value, 1);
+}
+
+static uint8_t nx_read_uint8(NxReader* r)
+{
+    uint8_t value;
+    value = (uint8_t)nx_get_le(r, 1);
+    return value;
+}
+
+static bool nx_equal_uint8(uint8_t a, uint8_t b)
+{
+    return a == b;
 }
 
 static void nx_write_byte_array(NxWriter* w, ByteArray value)
@@ -172,7 +193,9 @@ void count_packet_init(CountPacket* pkt)
 static size_t nx_encode_count_packet(const CountPacket* pkt, NxWriter w)
 {
     nx_write_header(&w, pkt->header);
-    nx_write_int32(&w, pkt->value);
+    nx_write_int16(&w, pkt->value);
+    nx_write_bool(&w, pkt->is_terminator);
+    nx_write_uint8(&w, pkt->reserved);
     nx_write_bool(&w, pkt->is_end_of_stream);
     return w.ok ? w.used : 0;
 }
@@ -195,7 +218,9 @@ size_t count_packet_decode(CountPacket* pkt, const uint8_t* buf, size_t buf_size
     memset(pkt, 0, sizeof(*pkt));
     NxReader r = { buf, buf_size, 0, true };
     pkt->header = nx_read_header(&r);
-    pkt->value = nx_read_int32(&r);
+    pkt->value = nx_read_int16(&r);
+    pkt->is_terminator = nx_read_bool(&r);
+    pkt->reserved = nx_read_uint8(&r);
     pkt->is_end_of_stream = nx_read_bool(&r);
     if (!r.ok) {
         memset(pkt, 0, sizeof(*pkt));
@@ -208,7 +233,9 @@ bool count_packet_equals(const CountPacket* a, const CountPacket* b)
 {
     if (!a || !b) return false;
     if (!nx_equal_header(a->header, b->header)) return false;
-    if (!nx_equal_int32(a->value, b->value)) return false;
+    if (!nx_equal_int16(a->value, b->value)) return false;
+    if (!nx_equal_bool(a->is_terminator, b->is_terminator)) return false;
+    if (!nx_equal_uint8(a->reserved, b->reserved)) return false;
     if (!nx_equal_bool(a->is_end_of_stream, b->is_end_of_stream)) return false;
     return true;
 }
@@ -266,4 +293,40 @@ bool echo_packet_equals(const EchoPacket* a, const EchoPacket* b)
     if (!nx_equal_header(a->header, b->header)) return false;
     if (!nx_equal_byte_array(a->data, b->data)) return false;
     return true;
+}
+
+bool any_packet_decode(AnyPacket* any, const uint8_t* buf, size_t buf_size)
+{
+    if (!any) return false;
+    memset(any, 0, sizeof(*any));
+    PacketHeader header;
+    if (packet_header_decode(&header, buf, buf_size) == 0) return false;
+    any->opcode = header.opcode;
+    size_t size;
+    switch (header.opcode) {
+    case COUNT_PACKET_OPCODE:
+        size = count_packet_decode(&any->value.count_packet, buf, buf_size);
+        break;
+    case ECHO_PACKET_OPCODE:
+        size = echo_packet_decode(&any->value.echo_packet, buf, buf_size);
+        break;
+    default:
+        return true;
+    }
+    if (size == buf_size) return true;
+    any_packet_free(any);
+    return false;
+}
+
+void any_packet_free(AnyPacket* any)
+{
+    if (!any) return;
+    switch (any->opcode) {
+    case ECHO_PACKET_OPCODE:
+        echo_packet_free(&any->value.echo_packet);
+        break;
+    default:
+        break;
+    }
+    memset(any, 0, sizeof(*any));
 }

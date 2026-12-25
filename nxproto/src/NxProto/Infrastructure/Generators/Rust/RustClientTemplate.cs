@@ -6,11 +6,15 @@ using NxProto.Domain.Schemas;
 namespace NxProto.Infrastructure.Generators.Rust;
 
 /// <summary>
-/// Writes packets_client.rs: it lets sessions of the client send and receive the packets.
+/// Writes packets_client.rs: it lets sessions of the client send and receive the packets, and has a type for every service
+/// whose methods call the host through a session.
 /// </summary>
 internal static class RustClientTemplate
 {
-    public static string Render(IReadOnlyList<PacketSchema> packets)
+    /// <summary>Every call has a second method that takes options, as those of a session do.</summary>
+    public static IEnumerable<string> MethodNames(ServiceCall call) => [RustNaming.Field(call.Name), CaseStyle.Snake(call.Name) + "_with"];
+
+    public static string Render(IReadOnlyList<PacketSchema> packets, IReadOnlyList<ServiceSchema> services)
     {
         CodeBuilder code = new();
         _ = code.AppendLine("""
@@ -20,23 +24,77 @@ internal static class RustClientTemplate
             //! Lets sessions of the crate `nalix-native` send and receive the packets. Declare it next to them:
             //! `mod packets; mod packets_client;`
             #![cfg_attr(rustfmt, rustfmt_skip)]
+            """);
+        if (services.Count > 0)
+        {
+            // Contracts name the calls, and some of those names stand for something else in Rust.
+            _ = code.AppendLine("#![allow(dead_code, clippy::new_ret_no_self, clippy::wrong_self_convention)]");
+        }
+        _ = code.AppendLine("""
 
             use super::packets::*;
 
             nalix::packet_messages! {
             """);
-        foreach (PacketSchema packet in packets.Where(p => !p.EndsStream))
+        WriteSection(code, "", packets.Where(p => !p.EndsStream));
+        WriteSection(code, "    ; stream:", packets.Where(p => p.EndsStream && !p.HasTerminator));
+        WriteSection(code, "    ; stream_terminated:", packets.Where(p => p.HasTerminator));
+        _ = code.AppendLine("}").AppendLine();
+        foreach (ServiceSchema service in services)
         {
-            _ = code.AppendLine($"    {packet.Name},");
+            WriteService(code, service);
         }
-        if (packets.Any(p => p.EndsStream))
+        return code.ToString();
+    }
+
+    private static void WriteService(CodeBuilder code, ServiceSchema service)
+    {
+        RustModuleTemplate.WriteSummary(code, service.Summary, "");
+        _ = code.AppendLine($$"""
+            #[derive(Clone, Copy)]
+            pub struct {{service.ClientName}}<'a>(pub &'a nalix::Session);
+
+            impl {{service.ClientName}}<'_> {
+            """);
+        foreach (ServiceCall call in service.Calls)
         {
-            _ = code.AppendLine("    ; stream:");
-            foreach (PacketSchema packet in packets.Where(p => p.EndsStream))
+            if (call != service.Calls[0])
             {
-                _ = code.AppendLine($"    {packet.Name},");
+                _ = code.AppendLine();
             }
+            WriteCall(code, call);
         }
-        return code.AppendLine("}").ToString();
+        _ = code.AppendLine("}").AppendLine();
+    }
+
+    private static void WriteCall(CodeBuilder code, ServiceCall call)
+    {
+        (string method, string options, string result) = (call.Reply?.Name, call.IsStream) switch
+        {
+            (null, _) => ("send", "encrypt: bool", "u16"),
+            (string reply, true) => ("stream", "options: &nalix::StreamOptions", $"nalix::PacketStream<{reply}>"),
+            (string reply, false) => ("request", "options: &nalix::RequestOptions", reply)
+        };
+        string name = CaseStyle.Snake(call.Name);
+        RustModuleTemplate.WriteSummary(code, call.Summary, "    ");
+        _ = code.AppendLine($$"""
+                pub fn {{RustNaming.Field(call.Name)}}(&self, message: &{{call.Request.Name}}) -> nalix::Result<{{result}}> {
+                    self.0.{{method}}(message)
+                }
+
+                /// `{{name}}` with {{(call.Reply is null ? "a say in whether the packet is encrypted" : "options")}}.
+                pub fn {{name}}_with(&self, message: &{{call.Request.Name}}, {{options}}) -> nalix::Result<{{result}}> {
+                    self.0.{{method}}_with(message, {{options.Split(':')[0]}})
+                }
+            """);
+    }
+
+    private static void WriteSection(CodeBuilder code, string title, IEnumerable<PacketSchema> packets)
+    {
+        string[] lines = [.. packets.Select(p => $"    {p.Name},")];
+        if (lines.Length > 0)
+        {
+            _ = code.AppendLine(string.Join('\n', title.Length > 0 ? lines.Prepend(title) : lines));
+        }
     }
 }

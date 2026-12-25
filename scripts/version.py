@@ -3,7 +3,7 @@
 
 Usage:
   scripts/version.py          Print the version. Fails when the projects do not agree on one.
-  scripts/version.py 1.2.3    Write a new version into every project.
+  scripts/version.py 1.2.3    Write a new version into every project. Before it can come 1.2.3-alpha.1, -beta.1 and -rc.1.
 """
 
 import re
@@ -11,12 +11,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NUMBER = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
+# Python has no other names for what comes before a release, so no wheels could be built.
+NUMBER = r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?"
 
 # File, and what stands around the version in it.
 PLACES = [
     ("clients/native/Cargo.toml", r'\nversion = "', '"'),
     ("clients/native/Cargo.lock", r'name = "nalix-native"\nversion = "', '"'),
+    ("clients/python/Cargo.toml", r'\nversion = "', '"'),
+    ("clients/python/Cargo.lock", r'name = "nalix-native"\nversion = "', '"'),
+    ("clients/python/Cargo.lock", r'name = "nalix-python"\nversion = "', '"'),
     ("examples/rust/Cargo.lock", r'name = "nalix-native"\nversion = "', '"'),
     ("clients/ts/package.json", r'"version": "', '"'),
     ("clients/ts/package-lock.json", r'^\{\n  "name": "@ppnsys/nalix-sdk",\n  "version": "', '"'),

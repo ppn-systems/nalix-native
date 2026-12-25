@@ -11,8 +11,9 @@ import { ISecureChannel } from '../i-transport-session.js';
  * any later frame is encrypted, and awaits the acknowledgement.
  *
  * The host switches when it reads the request, so every later frame uses the new setting on both sides. If the frame
- * could not be sent, nothing changes. If the ACK is late or lost the switch is kept: WebSocket is ordered, the host
- * has already switched, and going back would leave the two sides apart. The returned promise still rejects.
+ * could not be sent, nothing changes. If the ACK is late or lost, or `signal` aborts the wait for it, the switch is
+ * kept: WebSocket is ordered, the host has already switched, and going back would leave the two sides apart. The
+ * returned promise still rejects.
  */
 async function requestSwitch(
   channel: ISecureChannel,
@@ -20,18 +21,20 @@ async function requestSwitch(
   ack: ControlType,
   argument: number,
   timeoutMs: number,
+  signal: AbortSignal | undefined,
   switchOver: () => void
 ): Promise<void> {
   const sequenceId = channel.nextSequenceId();
   await channel.request(createControlPacket(request, argument, sequenceId), {
     timeoutMs,
+    signal,
     encrypt: true, // the host refuses these in plaintext
     predicate: (p) => p.header.sequenceId === sequenceId && tryDecodeControl(p)?.type === ack,
     onSent: switchOver,
   });
 }
 
-function requireSecureSession(channel: ISecureChannel, operation: string): Uint8Array {
+function requireSecureSession(channel: ISecureChannel, operation: string): void {
   if (!channel.isConnected) {
     throw new NalixStatus(StatusCode.UNAVAILABLE, `Session must be connected to ${operation}`);
   }
@@ -39,17 +42,18 @@ function requireSecureSession(channel: ISecureChannel, operation: string): Uint8
   if (!secret || !encryptionEnabled) {
     throw new NalixStatus(StatusCode.FAILED_PRECONDITION, `An encrypted session is required to ${operation}`);
   }
-  return secret;
 }
 
 /**
  * Rotates the session key with one HKDF ratchet step and restarts both sequence counters.
  * Matches RekeyExtensions.RekeyAsync in the C# SDK (ppn-systems/nalix#510).
  */
-export async function rekey(channel: ISecureChannel, timeoutMs: number): Promise<void> {
-  const newKey = HandshakeX25519.deriveRekeySecret(requireSecureSession(channel, 'rekey'));
-  await requestSwitch(channel, ControlType.SESSION_REKEY, ControlType.SESSION_REKEY_ACK, 0, timeoutMs, () =>
-    channel.sessionState.rotateKey(newKey)
+export async function rekey(channel: ISecureChannel, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  requireSecureSession(channel, 'rekey');
+  const state = channel.sessionState;
+  await requestSwitch(channel, ControlType.SESSION_REKEY, ControlType.SESSION_REKEY_ACK, 0, timeoutMs, signal, () =>
+    // Not derived earlier: the request may have waited for a recovery that installed another key.
+    state.rotateKey(HandshakeX25519.deriveRekeySecret(state.secret!))
   );
 }
 
@@ -57,10 +61,16 @@ export async function rekey(channel: ISecureChannel, timeoutMs: number): Promise
  * Switches the session to another authenticated cipher suite, keeping key and counters.
  * Matches CipherExtensions.UpdateCipherAsync in the C# SDK: the suite travels in the control frame's Reason field.
  */
-export async function updateCipher(channel: ISecureChannel, suite: CipherSuiteType, timeoutMs: number): Promise<void> {
+export async function updateCipher(
+  channel: ISecureChannel,
+  suite: CipherSuiteType,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<void> {
   requireSecureSession(channel, 'change the cipher');
   getAeadSuite(suite); // refuses a suite this SDK could not decrypt afterwards
-  await requestSwitch(channel, ControlType.CIPHER_UPDATE, ControlType.CIPHER_UPDATE_ACK, suite, timeoutMs, () => {
+  const { CIPHER_UPDATE, CIPHER_UPDATE_ACK } = ControlType;
+  await requestSwitch(channel, CIPHER_UPDATE, CIPHER_UPDATE_ACK, suite, timeoutMs, signal, () => {
     channel.sessionState.algorithm = suite;
   });
 }

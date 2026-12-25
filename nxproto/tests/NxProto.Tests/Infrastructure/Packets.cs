@@ -20,6 +20,14 @@ internal static class Packets
     public static PacketSchema Create(string name, ushort opcode, params (string Name, WireType Type)[] fields)
         => new(name, opcode, [WireField.Header, .. fields.Select(f => new WireField(f.Name, f.Type))]);
 
+    /// <summary>Returns a service whose calls send and receive the same packet.</summary>
+    public static ServiceSchema CreateService(string name, PacketSchema packet, params string[] calls)
+        => new(name, [.. calls.Select(c => new ServiceCall(c, packet, packet, IsStream: false))]);
+
+    /// <summary>Generates packets without services.</summary>
+    public static IReadOnlyList<GeneratedFile> Generate(this ICodecGenerator generator, IReadOnlyList<PacketSchema> packets)
+        => generator.Generate(packets, []);
+
     public static string Generate(ICodecGenerator generator, string path, params PacketSchema[] packets)
         => generator.Generate(packets).Single(f => f.Path == path).Content;
 }

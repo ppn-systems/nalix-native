@@ -2,6 +2,88 @@
 
 All notable changes to `@ppnsys/nalix-sdk` are listed here. Earlier history is in the git log.
 
+## 0.4.0 - Unreleased
+
+### Breaking
+
+- **`sendJson()` and `requestJson()` send every value as JSON.** Strings are now quoted, `null` is `null`, and numbers
+  and booleans, which arrived as an empty payload, are sent. Text that is JSON already and bytes go through `send()` and
+  `request()`.
+- `Packet.create()`, and with it `send(opcode, payload)`, sends every typed array and `DataView` as its bytes; only
+  `Uint8Array` was. A number, boolean or bigint is refused with `INVALID_ARGUMENT` instead of sent as nothing.
+- **Defaults as in the C# and native clients**: `maxMessageSize` is 1 MiB (was 64 KiB), `reconnectIntervalMs` 500 (was
+  2000) and `maxReconnectAttempts` 0, which never gives up (was 5).
+- A timeout of 0 means no limit everywhere, as in the C# SDK: `timeoutMs` of requests, `requestTimeoutMs`,
+  `connectTimeoutMs` and `waitUntilReady()`. It made them fail at once.
+- While a reconnect or `connectWithResume()` has opened the connection but not authenticated it yet, `send()` throws
+  `UNAVAILABLE`. The host could not read such packets, or they went out unencrypted.
+- `requestJson()` rejects with `DATA_LOSS` instead of a `SyntaxError` when the reply is no JSON.
+
+### Added
+
+- `collectStream()` and `requestWithStreams()` leave out a stream terminator, a last packet with `isTerminator` set, as
+  the C# SDK does. An empty stream gives an empty list. `stream()` still yields it.
+- `onError` is told when auto-reconnect gives up.
+- In a browser, a pending reconnect attempt runs as soon as the browser is online again.
+- **Every call that waits can be aborted** with an `AbortSignal`: new for `connect()`, `NalixClient.connect()`,
+  `connectWithResume()`, `handshake()` and `resumeSession()` as the option `signal`, and for `waitUntilReady()`,
+  `ping()`, `syncTime()`, `rekey()` and `updateCipher()` as the last argument. Aborting `connect()` or
+  `connectWithResume()` closes the socket, unless somebody else waits for it.
+- `FramePipeline.encodeOutbound()` and `FrameCipher.encryptFrame()` return a whole frame without copying its payload
+  again. `solvePowChallenge()` takes a signal.
+
+### Changed
+
+- **Encryption is faster.** On Node.js, ChaCha20-Poly1305 is that of the runtime (OpenSSL): 60 KB take about 50 µs
+  instead of 400, small packets about half the time. In browsers, which offer none, and with Salsa20, packets below a
+  few hundred bytes take about a quarter less.
+- **Compression is two to three times faster**, and up to ten times for data that does not compress. Decompression
+  takes about half the time. Packets of typical data are the same size or up to 1.5 % larger.
+- A reply finds its request, and a packet its stream, at the same cost however many are in flight. With 5000 requests
+  that is six times less work. Reading from a long queue of a stream or channel no longer slows down with its length.
+- A proof of work runs in slices of 8 ms, so a page stays at 60 frames per second where it stood still for 100 ms and
+  more. In a hidden tab it runs at full speed. It took a second or more per 16384 hashes there and ran into the
+  timeout.
+
+### Fixed
+
+- **Your packets no longer leave unencrypted while `connectWithResume()` runs.** Requests and streams that other parts
+  of the application started meanwhile were sent at once, in plaintext when it was the first handshake. They now wait
+  until the connection is authenticated, and fail with `UNAVAILABLE` when that fails. `waitUntilReady()` waits for it
+  too. It rejected, or resolved before the session was authenticated.
+- When the first `connectWithResume()` could not reach the server, auto-reconnect only opened the connection later,
+  reported it as ready, and requests went out in plaintext. It authenticates the session now.
+- `connectWithResume()` on a connection that is authenticated already does nothing. The server refused it and ended the
+  connection, and with it the login.
+- `connectWithResume()` called while auto-reconnect authenticates, or while another call does, shares that run. They
+  replaced each other's connection.
+- When the connection is lost during a resume, a handshake or a recovery callback and a state listener connects again at
+  once, its connection is used, also when that is lost too. It was abandoned and that `connect()` rejected.
+- A proof of work ends with its connection and with `disconnect()`. It ran on until the handshake timed out, held up the
+  next reconnect that long, and its result could go out on another connection.
+- `connect()` while the server is closing the connection ends the old one first: its requests fail and `onDisconnected`
+  is told. The requests ran into their timeout.
+- An aborted `stream()` ends at once. It went on with the packets that had arrived, and took in more until the next one
+  was asked for. An aborted wait for a reconnect no longer stays registered until the reconnect ends.
+- **An automatic reconnect no longer ends unencrypted.** When its handshake was cut after the key switch, the next
+  attempt only reopened the connection, reported it as ready, and requests went out in plaintext. A session that has started a
+  handshake or resume is now always authenticated again, also when its first handshake was cut.
+- Requests and streams started between the reopening of a lost connection and its authentication wait for the
+  authentication, as those made earlier did. They were sent with the old key and ran into their timeout.
+- `connect()` right after `close()` opens a new connection instead of failing with the cancelled one. `close()` in a
+  state listener sticks, and leaves no keep-alive timer behind.
+- `NalixClient.connect()` closes its session when it rejects. With auto-reconnect it kept connecting out of reach.
+- `disconnect()` cancels requests that wait to retry. They were sent again on the next connection.
+- A request `predicate` that throws fails its own request. It stopped the other requests from getting their replies, and
+  ended the process on Node.js.
+- A reply above `maxMessageSize` fails its request with `RESOURCE_EXHAUSTED` at once instead of a timeout.
+- A late reply to an earlier `ping()` or `syncTime()` no longer answers the next one, which gave a wrong clock offset.
+- `ping()` and `syncTime()` made during a reconnect no longer count the wait for it, which gave a wrong clock offset.
+- `disconnectGracefully()` also stops auto-reconnect while the connection is down. It did nothing then.
+- `Infinity` and times above 24.8 days work as timeouts. They expired after a millisecond.
+- `onJson()` reports a payload that is no JSON through `onError` instead of dropping it silently.
+- Requests on a connection that is replaced after a rejected resume fail at once.
+
 ## 0.3.0 - 2026-12-22
 
 Targets **Nalix 14.4.5** (previously 14.4.1).

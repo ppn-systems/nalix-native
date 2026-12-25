@@ -1,25 +1,136 @@
 use std::ffi::c_void;
+use std::mem::offset_of;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::ThreadId;
 use std::time::Duration;
 
-use super::{bytes, config, guard, invalid, timeout_or, NalixConfig, NalixErrorInfo, NalixPacket};
+use super::{bytes, config, error, guard, invalid, limit, read_sized, timeout_or};
+use super::{NalixConfig, NalixErrorInfo, NalixPacket};
 use crate::abstractions::networking::packets::Packet;
 use crate::abstractions::networking::protocols::ProtocolReason;
 use crate::abstractions::security::CipherSuiteType;
-use crate::abstractions::status::Result;
+use crate::abstractions::status::{NalixError, Result, StatusCode};
 use crate::sdk::options::RequestOptions;
-use crate::sdk::transport::Session;
+use crate::sdk::transport::{CancelToken, Session};
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `nalix_session_t`
 pub struct NalixSession {
     session: Session,
+    hooks: Arc<Hooks>,
 }
 
 pub type PacketCallback = unsafe extern "C" fn(packet: *const NalixPacket, user_data: *mut c_void);
 pub type StateCallback = unsafe extern "C" fn(state: i32, user_data: *mut c_void);
 pub type ErrorCallback = unsafe extern "C" fn(error: *const NalixErrorInfo, user_data: *mut c_void);
 pub type ReadyCallback = unsafe extern "C" fn(user_data: *mut c_void);
+pub type ReconnectCallback = unsafe extern "C" fn(session: *const NalixSession, user_data: *mut c_void) -> i32;
+
+/// `nalix_request_options_t`. New members go to the end.
+#[repr(C)]
+pub struct NalixRequestOptions {
+    pub struct_size: usize,
+    pub timeout_ms: u32,
+    pub retry_count: u32,
+    pub retry_delay_ms: u32,
+    pub max_retry_after_ms: u32,
+    pub deadline_ms: u32,
+    pub encrypt: i32,
+    pub retry_on_rejection: bool,
+    pub cancel: *const NalixCancelToken,
+}
+
+impl Default for NalixRequestOptions {
+    fn default() -> Self {
+        Self {
+            struct_size: 0,
+            timeout_ms: 0,
+            retry_count: 0,
+            retry_delay_ms: 0,
+            max_retry_after_ms: 0,
+            deadline_ms: 0,
+            encrypt: 0,
+            retry_on_rejection: false,
+            cancel: std::ptr::null(),
+        }
+    }
+}
+
+/// `nalix_cancel_token_t`
+pub struct NalixCancelToken(CancelToken);
+
+/// Size of the struct without `cancel`, the first member that is optional.
+const REQUEST_OPTIONS_V1_SIZE: usize =
+    (offset_of!(NalixRequestOptions, retry_on_rejection) + 1).next_multiple_of(align_of::<NalixRequestOptions>());
+
+/// # Safety
+/// `options` must be null or point to a `nalix_request_options_t` of the size it says.
+unsafe fn request_options(options: *const NalixRequestOptions) -> Result<(RequestOptions, Option<CancelToken>)> {
+    if options.is_null() {
+        return Ok((RequestOptions::default(), None));
+    }
+    let o = unsafe { read_sized(options, REQUEST_OPTIONS_V1_SIZE, NalixRequestOptions::default(), "options") }?;
+    let defaults = RequestOptions::default();
+    let cancel = unsafe { o.cancel.as_ref() }.map(|token| token.0.clone());
+    let options = RequestOptions {
+        timeout: limit(o.timeout_ms),
+        retry_count: o.retry_count,
+        retry_delay: Duration::from_millis(o.retry_delay_ms.into()),
+        retry_on_rejection: o.retry_on_rejection,
+        max_retry_after: timeout_or(o.max_retry_after_ms, defaults.max_retry_after),
+        deadline: limit(o.deadline_ms),
+        encrypt: encryption(o.encrypt)?,
+    };
+    Ok((options, cancel))
+}
+
+/// # Safety
+/// `out` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_create(out: *mut *mut NalixCancelToken) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return Err(invalid("out is NULL"));
+        }
+        unsafe { out.write(Box::into_raw(Box::new(NalixCancelToken(CancelToken::new())))) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `token` must be null or a live token that is not destroyed before this returns.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_cancel(token: *const NalixCancelToken) {
+    if let Some(token) = unsafe { token.as_ref() } {
+        guard(|| {
+            token.0.cancel();
+            Ok(())
+        });
+    }
+}
+
+/// # Safety
+/// `token` must be null or come from `nalix_cancel_token_create`, and is gone afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_cancel_token_destroy(token: *mut NalixCancelToken) {
+    if !token.is_null() {
+        guard(|| {
+            drop(unsafe { Box::from_raw(token) });
+            Ok(())
+        });
+    }
+}
+
+/// `nalix_encrypt`
+fn encryption(choice: i32) -> Result<Option<bool>> {
+    match choice {
+        0 => Ok(None),
+        1 => Ok(Some(true)),
+        2 => Ok(Some(false)),
+        _ => Err(invalid("encrypt is not a nalix_encrypt value")),
+    }
+}
 
 /// The caller's context pointer. The header requires it to be usable from the callback thread.
 #[derive(Clone, Copy)]
@@ -30,6 +141,65 @@ unsafe impl Sync for UserData {}
 impl UserData {
     fn get(self) -> *mut c_void {
         self.0
+    }
+}
+
+/// The callbacks of an automatic reconnect. They run on its thread, which may outlive the session handle.
+#[derive(Default)]
+struct Hooks {
+    state: Mutex<HookState>,
+    finished: Condvar,
+}
+
+#[derive(Default)]
+struct HookState {
+    resumed: Option<Hook>,
+    reauthenticate: Option<Hook>,
+    /// One entry per callback that runs. There are several when one is still busy after a disconnect.
+    running: Vec<ThreadId>,
+}
+
+#[derive(Clone, Copy)]
+struct Hook {
+    callback: ReconnectCallback,
+    session: *const NalixSession,
+    user_data: UserData,
+}
+// SAFETY: `Hooks::clear` waits for the callback before the session is freed; for `user_data` see there.
+unsafe impl Send for Hook {}
+
+impl Hooks {
+    fn lock(&self) -> MutexGuard<'_, HookState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run(&self, pick: fn(&HookState) -> Option<Hook>) -> Result<()> {
+        let thread = std::thread::current().id();
+        let hook = {
+            let mut state = self.lock();
+            let Some(hook) = pick(&state) else { return Ok(()) };
+            state.running.push(thread);
+            hook
+        };
+        let status = unsafe { (hook.callback)(hook.session, hook.user_data.get()) };
+        self.lock().running.retain(|t| *t != thread);
+        self.finished.notify_all();
+        if status == StatusCode::Ok as i32 {
+            return Ok(());
+        }
+        Err(error::last(status).unwrap_or_else(|| {
+            NalixError::new(StatusCode::Aborted, format!("The reconnect callback returned {status}"))
+        }))
+    }
+
+    /// Removes the callbacks and waits until none is running, except on the calling thread.
+    fn clear(&self) {
+        let thread = std::thread::current().id();
+        let mut state = self.lock();
+        (state.resumed, state.reauthenticate) = (None, None);
+        while state.running.iter().any(|t| *t != thread) {
+            state = self.finished.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 
@@ -56,9 +226,13 @@ pub unsafe extern "C" fn nalix_session_create(config: *const NalixConfig, out: *
             return Err(invalid("out is NULL"));
         }
         unsafe { out.write(std::ptr::null_mut()) };
-        let config = unsafe { config.as_ref() }.ok_or_else(|| invalid("config is NULL"))?;
-        let session = Session::new(unsafe { config::to_options(config) }?)?;
-        unsafe { out.write(Box::into_raw(Box::new(NalixSession { session }))) };
+        let mut options = unsafe { config::to_options(config) }?;
+        let hooks = Arc::new(Hooks::default());
+        let (resumed, reauthenticate) = (hooks.clone(), hooks.clone());
+        options.on_resumed = Some(Arc::new(move |_| resumed.run(|h| h.resumed)));
+        options.on_reauthenticate = Some(Arc::new(move |_| reauthenticate.run(|h| h.reauthenticate)));
+        let session = Session::new(options)?;
+        unsafe { out.write(Box::into_raw(Box::new(NalixSession { session, hooks }))) };
         Ok(())
     })
 }
@@ -71,10 +245,25 @@ pub unsafe extern "C" fn nalix_session_create(config: *const NalixConfig, out: *
 pub unsafe extern "C" fn nalix_session_destroy(session: *mut NalixSession) {
     if !session.is_null() {
         guard(|| {
-            unsafe { Box::from_raw(session) }.session.shut_down();
+            let handle = unsafe { &*session };
+            handle.session.disconnect(); // cancels what a reconnect callback waits for
+            handle.hooks.clear();
+            handle.session.shut_down();
+            drop(unsafe { Box::from_raw(session) });
             Ok(())
         });
     }
+}
+
+/// # Safety
+/// `session` must be a live session, `certificate` readable for `size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_add_root_certificate(
+    session: *const NalixSession,
+    certificate: *const u8,
+    size: usize,
+) -> i32 {
+    unsafe { with(session, |s| s.add_root_certificate(bytes(certificate, size)?.to_vec())) }
 }
 
 /// # Safety
@@ -102,7 +291,7 @@ pub unsafe extern "C" fn nalix_session_handshake(session: *const NalixSession, s
 /// `session` must be a live session.
 #[no_mangle]
 pub unsafe extern "C" fn nalix_session_wait_until_ready(session: *const NalixSession, timeout_ms: u32) -> i32 {
-    unsafe { with(session, |s| s.wait_until_ready((timeout_ms > 0).then(|| Duration::from_millis(timeout_ms.into())))) }
+    unsafe { with(session, |s| s.wait_until_ready(limit(timeout_ms))) }
 }
 
 /// # Safety
@@ -162,6 +351,28 @@ pub unsafe extern "C" fn nalix_session_send(
 }
 
 /// # Safety
+/// As `nalix_session_send`; `sent_sequence_id` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_send_with(
+    session: *const NalixSession,
+    opcode: u16,
+    payload: *const u8,
+    payload_len: usize,
+    sequence_id: u16,
+    encrypt: i32,
+    sent_sequence_id: *mut u16,
+) -> i32 {
+    unsafe {
+        with(session, |s| {
+            let packet = Packet::new(opcode, bytes(payload, payload_len)?).with_sequence_id(sequence_id);
+            let id = s.transmit(&packet, encryption(encrypt)?)?;
+            store(sent_sequence_id, id);
+            Ok(())
+        })
+    }
+}
+
+/// # Safety
 /// As `nalix_session_send`; `reply` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn nalix_session_request(
@@ -172,14 +383,34 @@ pub unsafe extern "C" fn nalix_session_request(
     timeout_ms: u32,
     reply: *mut NalixPacket,
 ) -> i32 {
+    let options =
+        NalixRequestOptions { struct_size: size_of::<NalixRequestOptions>(), timeout_ms, ..Default::default() };
+    unsafe { nalix_session_request_with(session, opcode, payload, payload_len, &options, reply) }
+}
+
+/// # Safety
+/// As `nalix_session_request`; `options` must be null or point to a `nalix_request_options_t` of the size it says, whose
+/// `cancel` is null or a live token.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_request_with(
+    session: *const NalixSession,
+    opcode: u16,
+    payload: *const u8,
+    payload_len: usize,
+    options: *const NalixRequestOptions,
+    reply: *mut NalixPacket,
+) -> i32 {
     unsafe {
         with(session, |s| {
             if !reply.is_null() {
                 reply.write(NalixPacket::borrowed(&Packet::default()));
             }
-            let timeout = (timeout_ms > 0).then(|| Duration::from_millis(timeout_ms.into()));
-            let options = RequestOptions { timeout, ..Default::default() };
-            let answer = s.request_with(&Packet::new(opcode, bytes(payload, payload_len)?), &options)?;
+            let (options, cancel) = request_options(options)?;
+            let request = Packet::new(opcode, bytes(payload, payload_len)?);
+            let answer = match cancel {
+                Some(token) => s.with_cancel(&token).request_with(&request, &options),
+                None => s.request_with(&request, &options),
+            }?;
             if !reply.is_null() {
                 reply.write(NalixPacket::owned(answer));
             }
@@ -320,4 +551,40 @@ pub unsafe extern "C" fn nalix_session_on_ready(
             Ok(())
         })
     }
+}
+
+/// # Safety
+/// As `nalix_session_on_packet`; a null `callback` removes the present one.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_on_resumed(
+    session: *const NalixSession,
+    callback: Option<ReconnectCallback>,
+    user_data: *mut c_void,
+) -> i32 {
+    unsafe { set_hook(session, callback, user_data, |state| &mut state.resumed) }
+}
+
+/// # Safety
+/// As `nalix_session_on_resumed`.
+#[no_mangle]
+pub unsafe extern "C" fn nalix_session_on_reauthenticate(
+    session: *const NalixSession,
+    callback: Option<ReconnectCallback>,
+    user_data: *mut c_void,
+) -> i32 {
+    unsafe { set_hook(session, callback, user_data, |state| &mut state.reauthenticate) }
+}
+
+unsafe fn set_hook(
+    session: *const NalixSession,
+    callback: Option<ReconnectCallback>,
+    user_data: *mut c_void,
+    slot: fn(&mut HookState) -> &mut Option<Hook>,
+) -> i32 {
+    guard(|| {
+        let handle = unsafe { session.as_ref() }.ok_or_else(|| invalid("session is NULL"))?;
+        let user_data = UserData(user_data);
+        *slot(&mut handle.hooks.lock()) = callback.map(|callback| Hook { callback, session, user_data });
+        Ok(())
+    })
 }

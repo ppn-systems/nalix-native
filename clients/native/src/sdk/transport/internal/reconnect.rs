@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Weak};
 
 use super::core::Core;
@@ -46,7 +47,7 @@ fn run(weak: Weak<Core>, epoch: u64) {
             return;
         }
         // Holds no reference while sleeping, so an abandoned session can go away.
-        if !signal.sleep_while_epoch(epoch, delay) {
+        if !signal.sleep_while_epoch(epoch, delay, None) {
             return;
         }
         let Some(core) = weak.upgrade() else { return };
@@ -57,17 +58,18 @@ fn run(weak: Weak<Core>, epoch: u64) {
         match recovered {
             Ok(()) if core.finish_recovery(epoch) => return,
             Ok(()) => {} // dropped again meanwhile
-            Err(error) => core.drop_link(&error),
+            Err(error) => core.drop_link(epoch, &error),
         }
     }
 }
 
 fn attempt_once(core: &Arc<Core>, epoch: u64) -> Result<()> {
-    core.connect(Some(epoch))?;
-    if !core.with_state(|s| s.can_resume() || s.is_encrypted()) {
-        return Ok(()); // the session was never authenticated
+    if !core.requires_authentication() {
+        return core.connect(Some(epoch), None);
     }
-    let outcome = resume::connect_with_resume(core, Some(epoch))?;
+    let outcome = resume::connect_with_resume((&**core).into(), Some(epoch))?;
     let hook = if outcome.resumed { &core.options.on_resumed } else { &core.options.on_reauthenticate };
-    hook.as_ref().map_or(Ok(()), |hook| hook(&Session::from_core(core.clone())))
+    let Some(hook) = hook else { return Ok(()) };
+    catch_unwind(AssertUnwindSafe(|| hook(&Session::from_core(core.clone()))))
+        .unwrap_or_else(|_| Err(NalixError::new(StatusCode::Internal, "The reconnect hook panicked")))
 }
